@@ -55,5 +55,5 @@ every workload row agreed with the speed set on the card. Version 1.01 was
 run in AppleWin with Appletini support. This note records no board test of
 the final file, and none with firmware F1.3.11.
 
-SPEEDO 1.01 replaced the first SPEEDO.po of this release on 2026-12-06.
-The release tag marks the first one; the source of 1.01 is on `main`.
+SPEEDO 1.01 replaced the first SPEEDO.po of this release on 2026-12-06,
+and the release tag moved to its source.
