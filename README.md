@@ -141,6 +141,9 @@ no licence: check its rights before you redistribute that image.
 
 ## Diagnostics and examples
 
+- [SPEEDO](diagnostics/speed_dashboard/README.md): a speed dashboard for the
+  Apple //e, //c and IIgs. It measures the CPU speed and the cycle count of
+  each instruction, with or without an accelerator.
 - [AUXSTRESS / AUXTOOLS](diagnostics/aux_memory/README.md): auxiliary-memory
   and RamWorks diagnostics, with DOS 3.3 and ProDOS disks.
 - [AD8088 tests](diagnostics/ad8088/README.md): mailbox, monitor, memory,
