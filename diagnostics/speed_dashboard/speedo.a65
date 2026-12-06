@@ -178,6 +178,7 @@ C_TITLE     = 10
 C_PURPLE    = 11
 C_DIM       = 12
 C_EDGE      = 13            ; halfway from C_TITLE to C_BG
+C_UNLIT     = 14            ; unlit segments: halfway from C_TRACK to C_BG
 
 ; frames per measurement
 F_SPEED     = 12
@@ -2240,72 +2241,6 @@ rowline
     !byte 1, 11, 19, 27, 35, 43, 51, 59, 67, 75, 83, 91, 99
     !byte 107, 115, 123, 131, 139, 147, 155, 163, 171, 179, 190, 190
 
-; Character A at twice the size (SHR only; putc sends it here).
-!zone bigputc
-bigputc
-    stx psx
-    sty psy
-    sec
-    sbc #32
-    sta fptr
-    lda #0
-    sta fptr+1
-    asl fptr
-    rol fptr+1
-    asl fptr
-    rol fptr+1
-    asl fptr
-    rol fptr+1
-    clc
-    lda fptr
-    adc #<font
-    sta fptr
-    lda fptr+1
-    adc #>font
-    sta fptr+1
-    jsr rowtoline
-    lda #0
-    sta gi
-    sta RAMWRTON
-.row
-    ldx line
-    clc
-    lda shr_lo,x
-    adc xb
-    sta sptr
-    lda shr_hi,x
-    adc #0
-    sta sptr+1
-    ldy gi
-    tya
-    lsr
-    tay
-    lda (fptr),y
-    sta gbits
-    ldy #0
--   ldx #0
-    lsr gbits
-    bcc +
-    ldx #3
-+   lda pair,x
-    sta (sptr),y
-    iny
-    cpy #8
-    bne -
-    inc line
-    inc gi
-    lda gi
-    cmp #16
-    bne .row
-    sta RAMWRTOFF
-    clc
-    lda xb
-    adc #8
-    sta xb
-    ldx psx
-    ldy psy
-    rts
-
 ; Bar: barx (SHR byte), bary (row), barw bytes wide, barn bytes lit,
 ; barc colour byte. bargrad <> 0 takes the colour from gradtab.
 !zone bar
@@ -2577,7 +2512,23 @@ draw_head
     iny
     cpy #5
     bne --
-    ldx #1
+    ; the figure takes the colour of the highest gauge range it reaches
+    ldx #2
+-   lda hdmhz,x
+    sta num,x
+    dex
+    bpl -
+    jsr logpos              ; 32 steps for each doubling
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    tax
+    lda gcols,x
+    and #$0F
+    sta bigc
+    ldx #2
     ldy #3
     jsr gotoxy
     ldx #2
@@ -2585,8 +2536,8 @@ draw_head
     sta num,x
     dex
     bpl -
-    ; build the text on the stack through fmt's normal path: print to a
-    ; buffer by pointing putc at big characters
+    ; fmt prints through putc, which sends to the big digits while
+    ; bigflag is set
     lda #$80
     sta bigflag
     lda #2
@@ -3180,7 +3131,7 @@ lab_wl
 
 palette
     !word $0012, $0234, $089A, $0EEF, $03D5, $0FD3, $0F83, $0F44
-    !word $039F, $04DD, $0158, $0B6F, $0567, $0135, $0000, $0FFF
+    !word $039F, $04DD, $0158, $0B6F, $0567, $0135, $0123, $0FFF
 
 ; gauge colour for each doubling, 1-2 MHz first
 gcols
@@ -3383,6 +3334,74 @@ cy_tab
 
 ; ================================================================ workloads
 ; Each body costs the same on a 6502, 65C02 and 65816.
+
+; ---------------------------------------------------------------- SHR
+; Can this machine show Super Hi-Res? A IIgs can. A //e can with a card:
+; look for the Appletini's slot 7 SmartPort ROM, or a VidHD ($Cn00 holds
+; 24 EA 4C, the bytes 4am's Total Replay tests) in any slot. ROM reads only. Carry set and shrok = 1 if so.
+; A card this misses starts in text; V still switches.
+!zone detect_shr
+detect_shr
+    lda machine
+    cmp #5
+    beq .gs
+    cmp #4
+    beq .none               ; //c: no slots
+    lda $C015               ; RDCXROM: bit 7 = internal ROM at $C100-$CFFF
+    pha
+    sta $C006               ; show the slot ROMs
+    ldx #6
+.fp
+    ldy sig_off,x
+    lda $C700,y
+    cmp sig_val,x
+    bne .vidhd
+    dex
+    bpl .fp
+    bmi .found
+.vidhd
+    lda #0
+    sta sptr
+    lda #$C7
+    sta sptr+1
+.slot
+    ldy #2
+.byte
+    lda (sptr),y
+    cmp vid_sig,y
+    bne .next
+    dey
+    bpl .byte
+    bmi .found
+.next
+    dec sptr+1
+    lda sptr+1
+    cmp #$C0
+    bne .slot
+    beq .end
+.found
+    lda #1
+    sta shrok
+.end
+    bit $CFFF               ; let go of any card's $C800 ROM
+    pla
+    bpl .done
+    sta $C007               ; internal ROM back as it was
+.done
+    lda shrok
+    cmp #1
+    rts
+.gs
+    lda #1
+    sta shrok
+    sec
+    rts
+.none
+    clc
+    rts
+sig_off !byte $01, $03, $05, $07, $0B, $0C, $FE
+sig_val !byte $20, $00, $03, $00, $23, $C7, $D7
+vid_sig !byte $24, $EA, $4C
 
 !if * > TESTS_AT { !error "code before the test bodies has grown" }
 !fill TESTS_AT - *, 0
@@ -3944,75 +3963,135 @@ t_ndp                       ; direct page at $0001: one more cycle
 
 ; Code and data that came after the layout below was fixed live here, so
 ; that they do not move the timing code.
-; ---------------------------------------------------------------- SHR
-; Can this machine show Super Hi-Res? A IIgs can. A //e can with a card:
-; look for the Appletini's slot 7 SmartPort ROM, or a VidHD ($Cn00 holds
-; 24 EA 4C, the bytes 4am's Total Replay tests) in any slot. ROM reads only. Carry set and shrok = 1 if so.
-; A card this misses starts in text; V still switches.
-!zone detect_shr
-detect_shr
-    lda machine
-    cmp #5
-    beq .gs
-    cmp #4
-    beq .none               ; //c: no slots
-    lda $C015               ; RDCXROM: bit 7 = internal ROM at $C100-$CFFF
-    pha
-    sta $C006               ; show the slot ROMs
-    ldx #6
-.fp
-    ldy sig_off,x
-    lda $C700,y
-    cmp sig_val,x
-    bne .vidhd
-    dex
-    bpl .fp
-    bmi .found
-.vidhd
-    lda #0
-    sta sptr
-    lda #$C7
-    sta sptr+1
-.slot
-    ldy #2
-.byte
-    lda (sptr),y
-    cmp vid_sig,y
-    bne .next
-    dey
-    bpl .byte
-    bmi .found
-.next
-    dec sptr+1
-    lda sptr+1
-    cmp #$C0
-    bne .slot
-    beq .end
-.found
-    lda #1
-    sta shrok
-.end
-    bit $CFFF               ; let go of any card's $C800 ROM
-    pla
-    bpl .done
-    sta $C007               ; internal ROM back as it was
-.done
-    lda shrok
-    cmp #1
-    rts
-.gs
-    lda #1
-    sta shrok
-    sec
-    rts
-.none
-    clc
-    rts
-sig_off !byte $01, $03, $05, $07, $0B, $0C, $FE
-sig_val !byte $20, $00, $03, $00, $23, $C7, $D7
-vid_sig !byte $24, $EA, $4C
-
 s_tblank    !text "                                        ", 0
+; Big speed figure (SHR only; putc sends characters here while bigflag is
+; set). Seven-segment digits, 13 by 21 pixels in a 16-pixel cell, from
+; tools/make_digits.py. A digit's own segments take the colour in bigc;
+; the rest of the figure 8 shows dimly behind it, as on an LED display,
+; and a space is a dark 8. The point is 8 pixels wide.
+BIG_TOP  = 22               ; first SHR line of the figure
+BIG_ROWS = 21
+!zone bigputc
+bigputc
+    stx psx
+    sty psy
+    ldx #8                  ; cell width in bytes
+    cmp #'.'
+    bne +
+    ldx #4
+    lda #10                 ; the point follows the ten digits
+    bne .have
++   sec
+    sbc #'0'
+    bcs .have               ; a space gives a value below zero
+    lda #$FF
+.have
+    stx bigw
+    sta bigg
+    lda #0
+    sta gi
+.row
+    clc
+    lda gi
+    adc #BIG_TOP
+    tax
+    clc
+    lda shr_lo,x
+    adc xb
+    sta sptr
+    lda shr_hi,x
+    adc #0
+    sta sptr+1
+    ; tmp6+0/+1 = lit pixels of this row, tmp6+2/+3 = dim pixels
+    lda gi
+    asl
+    tay                     ; Y = 2 * row
+    ldx bigg
+    bmi .space
+    cpx #10
+    beq .point
+    lda bigfont_lo,x
+    sta fptr
+    lda bigfont_hi,x
+    sta fptr+1
+    lda (fptr),y
+    sta tmp6
+    eor #$FF
+    and bigfont+8*42,y
+    sta tmp6+2
+    iny
+    lda (fptr),y
+    sta tmp6+1
+    eor #$FF
+    and bigfont+8*42,y
+    sta tmp6+3
+    jmp .draw
+.space
+    lda #0
+    sta tmp6
+    sta tmp6+1
+    lda bigfont+8*42,y
+    sta tmp6+2
+    lda bigfont+8*42+1,y
+    sta tmp6+3
+    jmp .draw
+.point
+    ldy gi
+    lda bigfont+10*42,y
+    sta tmp6
+    lda #0
+    sta tmp6+1
+    sta tmp6+2
+    sta tmp6+3
+.draw
+    sta RAMWRTON
+    ldy #0
+-   jsr .pixel
+    asl
+    asl
+    asl
+    asl
+    sta tmp6+4
+    jsr .pixel
+    ora tmp6+4
+    sta (sptr),y
+    iny
+    cpy bigw
+    bne -
+    sta RAMWRTOFF
+    inc gi
+    lda gi
+    cmp #BIG_ROWS
+    beq +
+    jmp .row
++
+    clc
+    lda xb
+    adc bigw
+    sta xb
+    ldx psx
+    ldy psy
+    rts
+.pixel                      ; A = colour of the next pixel of the row
+    lda #C_BG
+    asl tmp6+3
+    rol tmp6+2
+    bcc +
+    lda #C_UNLIT
++   asl tmp6+1
+    rol tmp6
+    bcc +
+    lda bigc
++   rts
+bigc    !byte C_YELLOW      ; colour of the lit segments
+bigw    !byte 0
+bigg    !byte 0
+bigfont_lo
+    !for i, 10 { !byte <(bigfont + (i - 1) * 42) }
+bigfont_hi
+    !for i, 10 { !byte >(bigfont + (i - 1) * 42) }
+bigfont
+    !binary "assets/bigdigits.bin"
 payload_end
 !if payload_end > BIG { !error "program runs into the data block" }
 }

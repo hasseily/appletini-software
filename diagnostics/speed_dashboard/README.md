@@ -45,7 +45,8 @@ TransWarp speed register at `$C074`. If the big figure then stays above
 
 **Big figure.** Speed of a mixed loop (zero page, absolute, indexed, stack,
 subroutine call) in MHz, and as a multiple of the stock machine. The gauge
-below it doubles every 36 pixels, from 1 to 256 MHz.
+below it doubles every 36 pixels, from 1 to 256 MHz. In Super Hi-Res the
+figure takes the colour of the highest gauge range it reaches.
 
 **Spread.** A 16-cycle loop that reads the frame signal is counted in each
 of 39 frames. A frame in which the CPU loses time gets fewer passes. The
@@ -146,7 +147,8 @@ python tools/build.py
 Needs Python 3 and ACME (`ACME_EXE` or `acme` on `PATH`). It writes
 `build/speedo.bin` and `build/SPEEDO.po`. `PRODOS_MASTER` overrides the
 ProDOS 2.4.3 image, by default
-`demos/fatdog_magic/assets/ProDOS_2_4_3.po`. `tools/make_font.py` rebuilds
+`demos/fatdog_magic/assets/ProDOS_2_4_3.po`. `tools/make_digits.py` draws the big digits into
+`assets/bigdigits.bin`. `tools/make_font.py` rebuilds
 `assets/font7x8.bin` from the demo launcher's font and adds `$ # % *`.
 
 ## Checks
