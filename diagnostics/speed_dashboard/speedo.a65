@@ -1,0 +1,4018 @@
+; speedo.a65 -- Appletini speed dashboard.
+;
+; A ProDOS SYS program (ACME syntax). It times code against the video
+; frame signal at $C019, so it needs no timer card and no knowledge of the
+; accelerator. One frame is 17030 cycles of the 1 MHz bus clock at 60 Hz
+; and 20280 at 50 Hz, whatever the CPU speed.
+;
+; Method: a test body runs R times ("a chunk"), then one $C019 poll looks
+; for a frame edge. The count of chunks in F frames gives the time for one
+; pass of the body. R is set so a chunk lasts about 1/32 of a frame, which
+; keeps the cost of the poll small.
+;
+;   Speed rows:   cycles the 6502 data sheet gives for the code, divided
+;                 by the time it took.
+;   Cycle counts: time for 8 copies of an instruction, less the time of
+;                 the empty loop, in units where NOP = 2.
+;
+; The program runs on a 6502. 65C02 and 65816 code runs only after the CPU
+; test says it may. Display: Super Hi-Res 320x200 when the machine has
+; auxiliary memory, 40-column text when it has none.
+
+!cpu 6502
+
+; ---------------------------------------------------------------- hardware
+KBD         = $C000
+STORE80OFF  = $C000
+RAMWRTOFF   = $C004
+RAMWRTON    = $C005
+COL80OFF    = $C00C
+KBDSTRB     = $C010
+VBL         = $C019
+NEWVIDEO    = $C029
+SHADOW      = $C035         ; IIgs only
+TXTCLR      = $C050
+TXTSET      = $C051
+MIXCLR      = $C052
+PAGE1       = $C054
+HIRESOFF    = $C056
+C074        = $C074         ; TransWarp speed register
+ROMIN       = $C082
+MLI         = $BF00
+MACHID      = $BF98
+DEVCNT      = $BF31
+DEVLST      = $BF32
+
+; ---------------------------------------------------------------- zero page
+p0          = $06           ; general pointer
+p1          = $08
+cntlo       = $50           ; loop counters used by the test bodies
+cnthi       = $51
+prev        = $52           ; last $C019 bit 7
+frames      = $53
+chunks      = $54           ; 2 bytes
+rlo         = $56           ; R, passes of the body in one chunk
+rhi         = $57
+cloinit     = $58
+chiinit     = $59
+savex       = $5A
+xinit       = $5B
+yinit       = $5C
+tmo         = $5D           ; 3 bytes, time-out counter
+acc         = $60           ; 6 bytes, 48-bit accumulator
+dv          = $66           ; 3 bytes, divisor
+rem         = $69           ; 4 bytes
+mul         = $6D           ; 2 bytes
+tmp6        = $70           ; 6 bytes
+num         = $76           ; 3 bytes, number to print
+dcnt        = $79
+xb          = $7A           ; x position in SHR bytes (column * 4)
+yrow        = $7B           ; text row
+fg          = $7C
+bg          = $7D
+pair        = $7E           ; 4 bytes: SHR byte for each 2-pixel pattern
+gfx         = $82           ; $80 = SHR, 0 = text
+gbits       = $83
+line        = $84
+gi          = $85
+sptr        = $86           ; screen pointer
+fptr        = $88           ; font pointer
+strp        = $8A           ; string pointer
+psx         = $8C
+psy         = $8D
+ncnt        = $8E
+ndec        = $8F
+zpt         = $90           ; test operands
+zpt2        = $91
+ptra        = $92           ; -> SCR
+ptrb        = $94           ; -> SCR+$FF
+ptrl        = $96           ; 3 bytes, long pointer to HOT
+zsum        = $99
+zcnt        = $9A
+wptr        = $9C           ; pointer into the 4 KB block
+nwid        = $9E
+tp          = $A0           ; table entry pointer
+barx        = $A2
+bary        = $A3
+barw        = $A4
+barn        = $A5
+barc        = $A6
+bargrad     = $A7
+t0          = $A8           ; scratch
+t1          = $A9
+t2          = $AA
+t3          = $AB
+frreq       = $AC           ; frames asked of the last measure
+natflag     = $AD           ; $80 = run the test in 65816 native mode
+itc         = $AE           ; 2 bytes, cycles of one pass of the body
+extra       = $B0
+tgt         = $B1           ; 2 bytes, chunks wanted in one frame
+idx         = $B3
+slot        = $B4
+c0          = $B5           ; 2 bytes, chunk count of the empty loop
+cn          = $B7           ; 2 bytes, chunk count of the NOP loop
+cyr         = $B9           ; 2 bytes, R for the cycle tests
+
+; ---------------------------------------------------------------- memory
+SCR         = $0C00         ; two pages of scratch for the cycle tests
+VARS        = $0E00         ; results
+HOT         = $1000         ; 1 KB of data that stays in any cache
+BIG         = $9000         ; 4 KB block, $9000-$9FFF
+PAYLOAD     = $6000
+MEASURE_AT  = $6380         ; measure loop
+TESTS_AT    = $8200         ; workloads and cycle tests
+
+NWL         = 13            ; workload table entries
+NCY         = 42            ; cycle test table entries
+WLSIZE      = 17
+CYSIZE      = 18
+
+wl_state    = VARS          ; NWL bytes: 0 not measured, 1 measured
+wl_val      = VARS+$10      ; NWL * 3: MHz * 100, or microseconds * 100
+wl_pos      = VARS+$40      ; NWL: bar position
+wl_slot     = VARS+$50      ; NWL: screen row, $FF = not on this machine
+cy_state    = VARS+$60      ; NCY: 0 not measured, 1 match, 2 differ
+cy_res      = VARS+$90      ; NCY * 2: cycles * 100
+cy_slot     = VARS+$F0      ; NCY: screen cell, $FF = not on this CPU
+flog        = VARS+$120     ; 41 * 2: count at each frame edge, low 16 bits
+cpu         = VARS+$180     ; 0 6502, 1 65C02, 2 65816
+machine     = VARS+$181
+hasaux      = VARS+$182
+std         = VARS+$183     ; 0 = 60 Hz, 1 = 50 Hz
+view        = VARS+$184     ; 0 dashboard, 1 cycle counts
+lockon      = VARS+$185
+shrok       = VARS+$186     ; 1 = the machine can show Super Hi-Res
+hdvalid     = VARS+$187
+hdmhz       = VARS+$188     ; 3 bytes
+hdfac       = VARS+$18B     ; 3 bytes
+jitv        = VARS+$18E     ; 3 bytes, percent * 1000
+jitvalid    = VARS+$191
+cyc6        = VARS+$192     ; 6 bytes, cycles run in the measured frames
+restart     = VARS+$198
+cyok        = VARS+$199
+cytot       = VARS+$19A
+cyworst     = VARS+$19B     ; 2 bytes
+fmin        = VARS+$19D     ; 2 bytes
+fmax        = VARS+$19F     ; 2 bytes
+fmean       = VARS+$1A1     ; 2 bytes
+gradtab     = VARS+$1B0     ; 144 bytes: gauge colour for each byte
+gsshadow    = VARS+$1A4
+m1          = VARS+$1A5     ; 2 bytes, half chunks of the run at R
+r1          = VARS+$1A7     ; 2 bytes, that R
+pollv       = VARS+$1A9     ; 3 bytes, wait of a $C019 read, us * 100
+pollvalid   = VARS+$1AC
+m2          = VARS+$1AD     ; 2 bytes, half chunks of the run at 2R
+
+; colours (SHR palette 0)
+C_BG        = 0
+C_TRACK     = 1
+C_GREY      = 2
+C_WHITE     = 3
+C_GREEN     = 4
+C_YELLOW    = 5
+C_ORANGE    = 6
+C_RED       = 7
+C_BLUE      = 8
+C_CYAN      = 9
+C_TITLE     = 10
+C_PURPLE    = 11
+C_DIM       = 12
+C_EDGE      = 13            ; halfway from C_TITLE to C_BG
+
+; frames per measurement
+F_SPEED     = 12
+F_HEAD      = 32
+F_CYCLE     = 12
+F_JITTER    = 40
+
+; cycles of the measure loop around one chunk (see measure)
+P_CYCLES    = 53
+
+; ---------------------------------------------------------------- macros
+; End of a test body: count down cntlo/cnthi. Ten cycles on every pass but
+; one in 256. Uses no register.
+!macro TAIL .loop {
+    dec cntlo
+    beq +
+    jmp .loop
++   dec cnthi
+    beq +
+    jmp .loop
++
+}
+
+!macro PRINT .c, .r, .s {
+    ldx #.c
+    ldy #.r
+    jsr gotoxy
+    lda #<.s
+    ldy #>.s
+    jsr puts
+}
+
+!macro COLOR .f, .b {
+    lda #.f
+    ldx #.b
+    jsr setcolor
+}
+
+; ---------------------------------------------------------------- loader
+* = $2000
+    ; ProDOS loads a SYS file at $2000. Move the program out of the
+    ; video memory range; an accelerator may treat writes there specially.
+    lda #<payload_src
+    sta p0
+    lda #>payload_src
+    sta p0+1
+    lda #<PAYLOAD
+    sta p1
+    lda #>PAYLOAD
+    sta p1+1
+    ldx #>(payload_end - PAYLOAD + 255)
+    ldy #0
+-   lda (p0),y
+    sta (p1),y
+    iny
+    bne -
+    inc p0+1
+    inc p1+1
+    dex
+    bne -
+    jmp main
+
+payload_src
+!pseudopc PAYLOAD {
+
+; ================================================================ main
+!zone main
+main
+    sei
+    cld
+    ldx #$FF
+    txs
+    bit ROMIN               ; read the ROM at $D000-$FFFF
+    ldx #0
+    txa
+-   sta VARS,x
+    sta VARS+$100,x
+    inx
+    bne -
+    jsr detect_cpu
+    jsr detect_machine
+    jsr init_data
+    jsr init_slots
+    lda #0
+    sta gfx
+    lda machine
+    cmp #2
+    bcc .novid              ; II and II+: no auxiliary memory
+    lda MACHID
+    and #$30
+    cmp #$30
+    bne .novid
+    jsr ram_disconnect
+    lda #1
+    sta hasaux
+    jsr detect_shr          ; text unless SHR will show
+    bcc .novid
+    lda #$80
+    sta gfx
+.novid
+    jsr video_init
+    jsr draw_all
+
+.pass
+    lda #0
+    sta restart
+    jsr vbl_probe
+    bcc +
+    jsr no_vbl
+    jmp .pass
++   jsr draw_info
+    jsr do_headline
+    bcs .pass
+    jsr keys
+    jsr do_jitter
+    jsr keys
+    lda restart
+    bne .pass
+    jsr do_workloads
+    lda restart
+    bne .pass
+    jsr do_cycles
+    jmp .pass
+
+; ---------------------------------------------------------------- exit
+!zone quit
+quit
+    lda #0
+    sta C074
+    bit gfx
+    bpl +
+    lda #$01
+    sta NEWVIDEO
+    lda machine
+    cmp #5
+    bne +
+    lda gsshadow
+    sta SHADOW
++   sta TXTSET
+    sta PAGE1
+    jsr text_clear
+    cli
+    jsr MLI
+    !byte $65
+    !word .parms
+    brk
+.parms
+    !byte 4, 0
+    !word 0
+    !byte 0
+    !word 0
+
+; ---------------------------------------------------------------- CPU type
+!zone detect_cpu
+detect_cpu
+    lda #0
+    sta cpu
+    !byte $3A               ; DEC A on a 65C02 or 65816, a NOP on a 6502
+    cmp #$FF
+    bne .done
+    inc cpu
+    clc
+    !byte $FB               ; XCE on a 65816, a NOP on a 65C02
+    bcc .done
+    sec
+    !byte $FB               ; back to emulation mode
+    inc cpu
+.done
+    rts
+
+; ---------------------------------------------------------------- machine
+; 0 II, 1 II+, 2 //e, 3 //e enhanced, 4 //c, 5 IIgs
+!zone detect_machine
+detect_machine
+    ldx #0
+    lda $FBB3
+    cmp #$38
+    beq .set
+    inx
+    cmp #$EA
+    beq .set
+    inx
+    lda $FBC0
+    cmp #$EA
+    beq .set
+    ldx #4
+    cmp #$00
+    beq .set
+    ldx #3
+    cmp #$E0
+    bne .set
+    sec
+    jsr $FE1F               ; an RTS on a //e; clears carry on a IIgs
+    bcs .set
+    ldx #5
+.set
+    stx machine
+    rts
+
+; ---------------------------------------------------------------- /RAM
+; The SHR screen lives in auxiliary memory, where ProDOS keeps /RAM.
+; Take /RAM out of the device list first (ProDOS 8 Technical Reference).
+!zone ram_disconnect
+ram_disconnect
+    lda $BF26
+    cmp $BF10
+    bne +
+    lda $BF27
+    cmp $BF11
+    beq .done               ; already gone
++   ldy DEVCNT
+-   lda DEVLST,y
+    and #$F3
+    cmp #$B3
+    beq .found
+    dey
+    bpl -
+    bmi .done
+.found
+-   cpy DEVCNT
+    bcs +
+    lda DEVLST+1,y
+    sta DEVLST,y
+    iny
+    bne -
++   lda #0
+    sta DEVLST,y
+    dec DEVCNT
+    lda $BF10
+    sta $BF26
+    lda $BF11
+    sta $BF27
+.done
+    rts
+
+; ---------------------------------------------------------------- data
+!zone init_data
+init_data
+    lda #<SCR
+    sta ptra
+    lda #>SCR
+    sta ptra+1
+    lda #$FF
+    sta ptrb
+    lda #>SCR
+    sta ptrb+1
+    lda #<HOT
+    sta ptrl
+    lda #>HOT
+    sta ptrl+1
+    lda #0
+    sta ptrl+2
+    sta wptr
+    lda #>BIG
+    sta wptr+1
+    ldx #0
+-   txa
+    sta HOT,x
+    sta HOT+$100,x
+    sta HOT+$200,x
+    sta HOT+$300,x
+    lda #0
+    sta SCR,x
+    sta SCR+$100,x
+    inx
+    bne -
+    ldx #0
+    ldy #0
+--  lda #18
+    sta t0
+-   lda gcols,y
+    sta gradtab,x
+    inx
+    dec t0
+    bne -
+    iny
+    cpy #8
+    bne --
+    rts
+
+; Give each table entry that suits this CPU and display a screen place.
+!zone init_slots
+init_slots
+    ldx #0
+    stx slot
+    stx idx
+.wl
+    ldx idx
+    jsr wl_ptr
+    ldx idx
+    lda #$FF
+    sta wl_slot,x
+    lda #0
+    sta wl_state,x
+    ldy #5
+    lda (tp),y
+    sta t0
+    and #$03
+    cmp cpu
+    beq +
+    bcs .wn
++   lda t0
+    and #$10                ; text only
+    beq +
+    bit gfx
+    bmi .wn
++   lda t0
+    and #$20                ; SHR only
+    beq +
+    bit gfx
+    bpl .wn
++   lda slot
+    sta wl_slot,x
+    inc slot
+.wn
+    inc idx
+    lda idx
+    cmp #NWL
+    bne .wl
+    lda #0
+    sta slot
+    sta idx
+.cy
+    ldx idx
+    jsr cy_ptr
+    ldx idx
+    lda #$FF
+    sta cy_slot,x
+    ldy cpu
+    iny
+    iny
+    iny
+    iny                     ; expected cycles for this CPU at 4, 5 or 6
+    lda (tp),y
+    beq +
+    lda slot
+    sta cy_slot,x
+    inc slot
++   inc idx
+    lda idx
+    cmp #NCY
+    bne .cy
+    lda slot
+    sta cytot
+    rts
+
+; tp = address of workload entry X
+!zone wl_ptr
+wl_ptr
+    lda #<wl_tab
+    sta tp
+    lda #>wl_tab
+    sta tp+1
+    cpx #0
+    beq +
+-   clc
+    lda tp
+    adc #WLSIZE
+    sta tp
+    bcc ++
+    inc tp+1
+++  dex
+    bne -
++   rts
+
+!zone cy_ptr
+cy_ptr
+    lda #<cy_tab
+    sta tp
+    lda #>cy_tab
+    sta tp+1
+    cpx #0
+    beq +
+-   clc
+    lda tp
+    adc #CYSIZE
+    sta tp
+    bcc ++
+    inc tp+1
+++  dex
+    bne -
++   rts
+
+; ================================================================ timing
+; Wait for $C019 bit 7 to go from 0 to 1. Carry set on time-out.
+; Keeps X and Y.
+!zone wait_rise
+wait_rise
+    lda #0
+    sta tmo
+    sta tmo+1
+    sta tmo+2
+.lo lda VBL
+    bpl .hi
+    inc tmo
+    bne .lo
+    inc tmo+1
+    bne .lo
+    inc tmo+2
+    lda tmo+2
+    cmp #8
+    bcc .lo
+    rts                     ; carry set
+.hi lda VBL
+    bmi .ok
+    inc tmo
+    bne .hi
+    inc tmo+1
+    bne .hi
+    inc tmo+2
+    lda tmo+2
+    cmp #8
+    bcc .hi
+    rts
+.ok lda #$80
+    sta prev
+    clc
+    rts
+
+; Look at one frame: is there a steady frame signal, and is it 50 or 60 Hz?
+; The display part is 192 lines in both; the rest is 70 lines at 60 Hz and
+; 120 at 50 Hz. Carry set when the signal is no use.
+!zone vbl_probe
+vbl_probe
+    jsr wait_rise
+    bcc +
+    jmp .bad
++
+    jsr .phase              ; polls while bit 7 = 1
+    bcs .bad
+    lda tmo
+    sta acc
+    lda tmo+1
+    sta acc+1
+    lda tmo+2
+    sta acc+2
+    jsr .phase2             ; polls while bit 7 = 0
+    bcs .bad
+    ; scale both counts down until they fit in a byte
+-   lda acc+2
+    ora acc+1
+    ora tmo+2
+    ora tmo+1
+    beq +
+    lsr acc+2
+    ror acc+1
+    ror acc
+    lsr tmo+2
+    ror tmo+1
+    ror tmo
+    jmp -
++   lda acc                 ; t0 = long, t1 = short
+    cmp tmo
+    bcs +
+    ldx tmo
+    sta tmo
+    stx acc
+    txa
++   sta t0
+    lda tmo
+    sta t1
+    cmp #8
+    bcc .bad                ; too short to trust
+    asl
+    bcs +
+    asl
+    bcs +
+    cmp t0
+    bcc .bad                ; long > 4 * short
+    beq .bad
++   lda t1                  ; 60 Hz: long > 2.125 * short
+    lsr
+    lsr
+    lsr
+    sta t2
+    lda t1
+    asl
+    bcs .pal
+    adc t2
+    bcs .pal
+    cmp t0
+    bcs .pal
+    lda #0
+    sta std
+    clc
+    rts
+.pal
+    lda t1                  ; 50 Hz: long > 1.25 * short
+    lsr
+    lsr
+    clc
+    adc t1
+    bcs .bad
+    cmp t0
+    bcs .bad
+    lda #1
+    sta std
+    clc
+    rts
+.bad
+    sec
+    rts
+
+.phase
+    lda #0
+    sta tmo
+    sta tmo+1
+    sta tmo+2
+-   inc tmo
+    bne +
+    inc tmo+1
+    bne +
+    inc tmo+2
+    lda tmo+2
+    cmp #8
+    bcs .pto
++   lda VBL
+    bmi -
+    clc
+.pto
+    rts
+.phase2
+    lda #0
+    sta tmo
+    sta tmo+1
+    sta tmo+2
+-   inc tmo
+    bne +
+    inc tmo+1
+    bne +
+    inc tmo+2
+    lda tmo+2
+    cmp #8
+    bcs .pto
++   lda VBL
+    bpl -
+    clc
+    rts
+
+; Run the test at mcall+1 in chunks of R passes for A frames.
+; Out: chunks. Carry set when the frame signal stops.
+; The loop around one chunk costs P_CYCLES cycles.
+; The measure loop and the test bodies sit at fixed addresses. An
+; accelerator's cache maps code by address, so code that moved with every
+; edit elsewhere would change the figures. Put new code after the tests.
+!if * > MEASURE_AT { !error "code before the measure loop has grown" }
+!fill MEASURE_AT - *, 0
+!zone measure
+measure
+    sta frames
+    sta frreq
+    lda #0
+    sta chunks
+    sta chunks+1
+    ; cntlo/cnthi values that give exactly R passes
+    lda rlo
+    sta cloinit
+    ldx rhi
+    cmp #0
+    beq +
+    inx
++   stx chiinit
+    jsr wait_rise
+    bcs .fail
+    ldx xinit
+    ldy yinit
+.loop
+    lda cloinit             ; 3
+    sta cntlo               ; 3
+    lda chiinit             ; 3
+    sta cnthi               ; 3
+mcall
+    jsr $FFFF               ; 6, and 6 for the RTS; the exit costs 6 more
+    inc chunks              ; 5
+    bne +                   ; 3
+    inc chunks+1
+    beq .fail
++   lda VBL                 ; 4
+    and #$80                ; 2
+    cmp prev                ; 3
+    sta prev                ; 3
+    beq .loop               ; 3
+    bit prev
+    bpl .loop
+    stx savex               ; a new frame: note the count
+    ldx frames
+    lda chunks
+    sta flog,x
+    lda chunks+1
+    sta flog+41,x
+    ldx savex
+    dec frames
+    bne .loop
+    clc
+    rts
+.fail
+    sec
+    rts
+!if >measure != >.fail { !error "measure crosses a page" }
+
+; measure, in native mode when natflag says so
+!zone measure_w
+measure_w
+    bit natflag
+    bpl +
+    pha
+    clc
+    !byte $FB               ; XCE
+    pla
++   jsr measure
+    bit natflag
+    bpl +
+    php
+    sec
+    !byte $FB
+    plp
++   rts
+
+; Two runs of A frames each, at R and at 2R passes in a chunk. The
+; difference between them is the time of R passes alone: the loop around
+; a chunk and its $C019 read cost the same in both and drop out.
+; Out: m1 and r1 from the first run, chunks and R from the second.
+!zone measure2
+measure2
+    pha
+    jsr measure_w
+    bcs .bad
+    jsr half_chunks
+    sta m1
+    sty m1+1
+    lda rlo
+    sta r1
+    lda rhi
+    sta r1+1
+    asl rlo
+    rol rhi
+    pla
+    jmp measure_w
+.bad
+    pla
+    sec
+    rts
+
+; Y:A = 2 * chunks - 1. The count includes the chunk that was running at
+; the last frame edge; on average half of it lies past the edge.
+half_chunks
+    lda chunks
+    asl
+    tax
+    lda chunks+1
+    rol
+    tay
+    txa
+    bne +
+    dey
++   sec
+    sbc #1
+    rts
+
+; Set R so that one frame holds about tgt chunks.
+; Carry set when the frame signal stops.
+!zone calibrate
+calibrate
+    lda #1
+    sta rlo
+    lda #0
+    sta rhi
+    lda #2
+    sta t3
+.again
+    lda #1
+    jsr measure_w
+    bcs .out
+    ; stop when chunks < 2 * tgt on the first pass with R = 1
+    lda rhi
+    bne .scale
+    lda rlo
+    cmp #1
+    bne .scale
+    lda tgt
+    asl
+    sta t0
+    lda tgt+1
+    rol
+    sta t1
+    lda chunks
+    cmp t0
+    lda chunks+1
+    sbc t1
+    bcc .done
+.scale
+    lda rlo                 ; R = R * chunks / tgt
+    ldy rhi
+    jsr acc_set16
+    lda chunks
+    ldy chunks+1
+    jsr acc_mul16
+    lda tgt
+    sta dv
+    lda tgt+1
+    sta dv+1
+    lda #0
+    sta dv+2
+    jsr acc_div
+    lda acc+2
+    ora acc+3
+    beq +
+    lda #$FF
+    sta acc
+    sta acc+1
++   lda acc
+    ora acc+1
+    bne +
+    inc acc
++   lda acc
+    sta rlo
+    lda acc+1
+    sta rhi
+    dec t3
+    bne .again
+.done
+    clc
+.out
+    rts
+
+; ================================================================ arithmetic
+!zone math
+acc_set16                   ; acc = Y:A
+    sta acc
+    sty acc+1
+    lda #0
+    sta acc+2
+    sta acc+3
+    sta acc+4
+    sta acc+5
+    rts
+
+acc_add16                   ; acc += Y:A
+    clc
+    adc acc
+    sta acc
+    tya
+    adc acc+1
+    sta acc+1
+    ldx #2
+-   lda acc,x
+    adc #0
+    sta acc,x
+    inx
+    cpx #6
+    bne -
+    rts
+
+acc_mul16                   ; acc *= Y:A
+    sta mul
+    sty mul+1
+    ldx #5
+-   lda acc,x
+    sta tmp6,x
+    lda #0
+    sta acc,x
+    dex
+    bpl -
+    ldy #16
+.m  asl acc
+    rol acc+1
+    rol acc+2
+    rol acc+3
+    rol acc+4
+    rol acc+5
+    asl mul
+    rol mul+1
+    bcc +
+    clc
+    ldx #0
+    php
+-   plp
+    lda acc,x
+    adc tmp6,x
+    sta acc,x
+    php
+    inx
+    cpx #6
+    bne -
+    plp
++   dey
+    bne .m
+    rts
+
+acc_divr                    ; acc /= dv, rounded to nearest
+    lda dv+2
+    lsr
+    sta t1
+    lda dv+1
+    ror
+    tay
+    lda dv
+    ror
+    jsr acc_add16
+    clc
+    lda acc+2
+    adc t1
+    sta acc+2
+    bcc acc_div
+    inc acc+3
+    bne acc_div
+    inc acc+4
+acc_div                     ; acc /= dv (24 bits); remainder in rem
+    lda #0
+    sta rem
+    sta rem+1
+    sta rem+2
+    sta rem+3
+    ldx #48
+.d  asl acc
+    rol acc+1
+    rol acc+2
+    rol acc+3
+    rol acc+4
+    rol acc+5
+    rol rem
+    rol rem+1
+    rol rem+2
+    rol rem+3
+    sec
+    lda rem
+    sbc dv
+    tay
+    lda rem+1
+    sbc dv+1
+    sta t0
+    lda rem+2
+    sbc dv+2
+    sta t1
+    lda rem+3
+    sbc #0
+    bcc +
+    sta rem+3
+    lda t1
+    sta rem+2
+    lda t0
+    sta rem+1
+    sty rem
+    inc acc
++   dex
+    bne .d
+    rts
+
+div10                       ; num /= 10, remainder in A; keeps X and Y
+    lda #24
+    sta dcnt
+    lda #0
+-   asl num
+    rol num+1
+    rol num+2
+    rol
+    cmp #10
+    bcc +
+    sbc #10
+    inc num
++   dec dcnt
+    bne -
+    rts
+
+acc_to_num
+    lda acc
+    sta num
+    lda acc+1
+    sta num+1
+    lda acc+2
+    sta num+2
+    rts
+
+; Print num with A decimals, right-aligned in X columns.
+!zone fmt
+fmt
+    sta ndec
+    stx nwid
+    ldx #0
+    ldy ndec
+    beq .int
+.dec
+    jsr div10
+    ora #$30
+    pha
+    inx
+    dey
+    bne .dec
+    lda #'.'
+    pha
+    inx
+.int
+    jsr div10
+    ora #$30
+    pha
+    inx
+    lda num
+    ora num+1
+    ora num+2
+    bne .int
+    stx ncnt
+    lda nwid
+    sec
+    sbc ncnt
+    bcc .out
+    beq .out
+    tax
+-   lda #' '
+    jsr putc
+    dex
+    bne -
+.out
+    pla
+    jsr putc
+    dec ncnt
+    bne .out
+    rts
+
+; Bar position 0..255 for num = MHz * 100: 32 steps for each doubling,
+; 0 at 1 MHz, 255 at 256 MHz.
+!zone logpos
+logpos
+    lda num
+    sta t0
+    lda num+1
+    sta t1
+    lda num+2
+    sta t2
+    ldx #0
+-   lda t2
+    bne +
+    lda t1
+    bne +
+    lda t0
+    cmp #200
+    bcc .frac
++   lsr t2
+    ror t1
+    ror t0
+    inx
+    cpx #8
+    bcc -
+    lda #255
+    rts
+.frac
+    cmp #100
+    bcs +
+    lda #0
+    rts
++   ldy #0
+-   cmp thr+1,y
+    bcc +
+    iny
+    cpy #31
+    bne -
++   sty t1
+    txa
+    asl
+    asl
+    asl
+    asl
+    asl
+    ora t1
+    rts
+thr
+    !byte 100,102,104,107,109,111,114,116,119,122,124,127,130,133,135,138
+    !byte 141,144,148,151,154,157,161,164,168,172,176,179,183,187,191,196
+
+; ================================================================ results
+; MHz * 100 into acc from the last measure. The cycle total goes to cyc6.
+!zone compute
+compute_mhz
+    ; cycles the run at 2R adds to one chunk: R passes, and 8 for each
+    ; slow pass (one in 256)
+    lda r1
+    ldy r1+1
+    jsr acc_set16
+    lda itc
+    ldy itc+1
+    jsr acc_mul16
+    sec
+    lda rhi
+    sbc r1+1
+    sta t0
+    lda #0
+    asl t0
+    rol
+    asl t0
+    rol
+    asl t0
+    rol
+    tay
+    lda t0
+    jsr acc_add16
+    ; cyc6 = cycles in 2 * frreq frames = added cycles * m1 * m2 / (m1 - m2)
+    lda m1
+    ldy m1+1
+    jsr acc_mul16
+    jsr half_chunks
+    sta m2
+    sty m2+1
+    jsr acc_mul16
+    sec
+    lda m1
+    sbc m2
+    sta dv
+    lda m1+1
+    sbc m2+1
+    sta dv+1
+    bcc +
+    ora dv
+    bne ++
++   lda #1                  ; no difference to divide by
+    sta dv
+    lda #0
+    sta dv+1
+++  lda #0
+    sta dv+2
+    jsr acc_div
+    ldx #5
+-   lda acc,x
+    sta cyc6,x
+    dex
+    bpl -
+    ldx std
+    lda rate_lo,x
+    ldy rate_hi,x
+    jsr acc_mul16
+    lda frreq
+    asl
+    sta dv
+    lda #0
+    sta dv+1
+    sta dv+2
+    jsr acc_div
+    lda #$40                ; 1,000,000
+    sta dv
+    lda #$42
+    sta dv+1
+    lda #$0F
+    sta dv+2
+    jmp acc_divr
+
+; Speed as a multiple of the stock machine, * 100, into acc.
+compute_factor
+    ldx #5
+-   lda cyc6,x
+    sta acc,x
+    dex
+    bpl -
+    lda #100
+    ldy #0
+    jsr acc_mul16
+    lda frreq
+    asl
+    sta dv
+    lda #0
+    sta dv+1
+    sta dv+2
+    jsr acc_div
+    ldx std
+    lda fcyc_lo,x
+    sta dv
+    lda fcyc_hi,x
+    sta dv+1
+    lda #0
+    sta dv+2
+    jmp acc_divr
+
+rate_lo !byte <5992, <5008      ; frames per second * 100
+rate_hi !byte >5992, >5008
+fcyc_lo !byte <17030, <20280    ; 1 MHz cycles in one frame
+fcyc_hi !byte >17030, >20280
+
+; Wait of one $C019 read, in microseconds * 100, into pollv.
+; A chunk costs frame time * (4 / m1 - 2 / m2) around its passes. The
+; measure loop accounts for P_CYCLES of that; the rest is the wait.
+compute_wait
+    lda m2                  ; 4 * m2 - 2 * m1
+    asl
+    sta t2
+    lda m2+1
+    rol
+    sta t3
+    sec
+    lda t2
+    sbc m1
+    sta t2
+    lda t3
+    sbc m1+1
+    sta t3
+    bcs +
+    jmp .zero
++   asl t2
+    rol t3
+    lda t2
+    ldy t3
+    jsr acc_set16
+    lda frreq
+    ldy #0
+    jsr acc_mul16
+    ldx std
+    lda fus_lo,x
+    ldy fus_hi,x
+    jsr acc_mul16
+    lda #100
+    ldy #0
+    jsr acc_mul16
+    lda m1
+    sta dv
+    lda m1+1
+    sta dv+1
+    lda #0
+    sta dv+2
+    jsr acc_div
+    lda m2
+    sta dv
+    lda m2+1
+    sta dv+1
+    jsr acc_divr
+    ldx #2
+-   lda acc,x
+    sta pollv,x
+    dex
+    bpl -
+    lda #<530000            ; P_CYCLES * 10000 / (MHz * 100)
+    sta acc
+    lda #>530000
+    sta acc+1
+    lda #^530000
+    sta acc+2
+    lda #0
+    sta acc+3
+    sta acc+4
+    sta acc+5
+    ldx #2
+-   lda hdmhz,x
+    sta dv,x
+    dex
+    bpl -
+    lda dv
+    ora dv+1
+    ora dv+2
+    beq .zero
+    jsr acc_divr
+    sec
+    lda pollv
+    sbc acc
+    sta pollv
+    lda pollv+1
+    sbc acc+1
+    sta pollv+1
+    lda pollv+2
+    sbc acc+2
+    sta pollv+2
+    bcs +
+.zero
+    lda #0
+    sta pollv
+    sta pollv+1
+    sta pollv+2
++   lda #1
+    sta pollvalid
+    rts
+!if P_CYCLES != 53 { !error "compute_wait assumes 53 cycles" }
+fus_lo  !byte <16689, <19968    ; microseconds in one frame
+fus_hi  !byte >16689, >19968
+
+; Point the measure loop at the routine in entry tp, bytes 0-1.
+set_call
+    ldy #0
+    lda (tp),y
+    sta mcall+1
+    iny
+    lda (tp),y
+    sta mcall+2
+    rts
+
+; ================================================================ headline
+!zone headline
+do_headline
+    lda #<s_mixed
+    ldy #>s_mixed
+    jsr status
+    lda #<w_mixed
+    sta mcall+1
+    lda #>w_mixed
+    sta mcall+2
+    lda #77
+    sta itc
+    lda #0
+    sta itc+1
+    sta extra
+    sta natflag
+    lda #64
+    sta tgt
+    lda #0
+    sta tgt+1
+    jsr calibrate
+    bcs .out
+    lda #F_HEAD
+    jsr measure2
+    bcs .out
+    jsr compute_mhz
+    ldx #2
+-   lda acc,x
+    sta hdmhz,x
+    dex
+    bpl -
+    jsr compute_wait
+    jsr draw_poll
+    jsr compute_factor
+    ldx #2
+-   lda acc,x
+    sta hdfac,x
+    dex
+    bpl -
+    lda #1
+    sta hdvalid
+    jsr draw_head
+    clc
+.out
+    rts
+
+; Frame-to-frame spread. Count passes of a short loop that reads the frame
+; signal: 16 cycles, the same on every pass. A frame that loses time gets
+; fewer passes. The step is one pass: 0.09 percent of a frame at 1 MHz,
+; less where the CPU is faster, down to one bus cycle (0.006 percent)
+; where each $C019 read waits for the bus.
+!zone jitter
+do_jitter
+    lda #<s_jitter
+    ldy #>s_jitter
+    jsr status
+    jsr spread_run
+    bcc +
+    rts
++
+    ; flog and flog+41 hold the count at the edge that left x frames to
+    ; go, modulo 65536. Turn the 40 counts into 39 differences, newest
+    ; first. No machine fits 65536 passes in a frame.
+    lda #$FF
+    sta fmin
+    sta fmin+1
+    lda #0
+    sta fmax
+    sta fmax+1
+    sta fsum
+    sta fsum+1
+    sta fsum+2
+    ldx #1
+.df sec
+    lda flog,x
+    sbc flog+1,x
+    sta flog,x
+    lda flog+41,x
+    sbc flog+42,x
+    sta flog+41,x
+    clc
+    lda fsum
+    adc flog,x
+    sta fsum
+    lda fsum+1
+    adc flog+41,x
+    sta fsum+1
+    bcc +
+    inc fsum+2
++   lda flog,x
+    cmp fmin
+    lda flog+41,x
+    sbc fmin+1
+    bcs +
+    lda flog,x
+    sta fmin
+    lda flog+41,x
+    sta fmin+1
++   lda fmax
+    cmp flog,x
+    lda fmax+1
+    sbc flog+41,x
+    bcs +
+    lda flog,x
+    sta fmax
+    lda flog+41,x
+    sta fmax+1
++   inx
+    cpx #F_JITTER
+    beq +
+    jmp .df
++   ; mean = sum of the 39 differences / 39
+    lda fsum
+    ldy fsum+1
+    jsr acc_set16
+    lda fsum+2
+    sta acc+2
+    lda #F_JITTER-1
+    sta dv
+    lda #0
+    sta dv+1
+    sta dv+2
+    jsr acc_div
+    lda acc
+    sta fmean
+    lda acc+1
+    sta fmean+1
+    ora fmean
+    beq .out
+    ; spread = (max - min) * 100000 / mean, percent * 1000
+    sec
+    lda fmax
+    sbc fmin
+    tax
+    lda fmax+1
+    sbc fmin+1
+    tay
+    bne +
+    cpx #2
+    bcs +
+    ldx #0                  ; one pass is the limit of the count
++   txa
+    jsr acc_set16
+    lda #<10000
+    ldy #>10000
+    jsr acc_mul16
+    lda #10
+    ldy #0
+    jsr acc_mul16
+    lda fmean
+    sta dv
+    lda fmean+1
+    sta dv+1
+    lda #0
+    sta dv+2
+    jsr acc_div
+    lda acc+3
+    ora acc+4
+    ora acc+5
+    beq +
+    lda #$FF                ; off the scale
+    sta acc
+    sta acc+1
+    sta acc+2
++   ldx #2
+-   lda acc,x
+    sta jitv,x
+    dex
+    bpl -
+    lda #1
+    sta jitvalid
+    jsr draw_jitter
+.out
+    rts
+
+; Log the pass count at 40 frame edges. Carry set when there is no frame
+; signal at the start. Every pass costs 16 cycles, with or without a carry
+; into Y: a pass of another length would show as spread.
+!align 127, 0
+!zone spread_run
+spread_run
+    jsr wait_rise
+    bcs .fail
+    lda #F_JITTER
+    sta frames
+    ldx #0
+    ldy #0
+.hi inx                     ; 2
+    bne .hp                 ; 3
+    iny                     ; no carry: 2 + 3 + 4; carry: 2 + 2 + 2 + 3
+    jmp .h
+.hp nop
+    nop
+.h  bit VBL                 ; 4
+    bmi .hi                 ; 3
+.lo inx
+    bne .lp
+    iny
+    jmp .l
+.lp nop
+    nop
+.l  bit VBL
+    bpl .lo
+    stx savex               ; a new frame: note the count
+    ldx frames
+    lda savex
+    sta flog,x
+    tya
+    sta flog+41,x
+    ldx savex
+    dec frames
+    bne .hi
+    clc
+    rts
+.fail
+    sec
+    rts
+!if >spread_run != >.fail { !error "spread_run crosses a page" }
+fsum    !fill 3, 0
+
+; ================================================================ workloads
+!zone workloads
+do_workloads
+    lda #0
+    sta idx
+.next
+    ldx idx
+    lda wl_slot,x
+    bpl +
+    jmp .skip
++   jsr wl_ptr
+    jsr set_call
+    ldy #2
+    lda (tp),y
+    sta itc
+    iny
+    lda (tp),y
+    sta itc+1
+    iny
+    lda (tp),y
+    sta extra
+    iny
+    lda (tp),y
+    sta t0
+    lda #0
+    sta natflag
+    lda t0
+    and #$40
+    beq +
+    lda #$80
+    sta natflag
++   lda view
+    bne +
+    +PRINT 0, 22, s_meas
+    jsr put_name_wl
++   lda #64
+    sta tgt
+    lda #0
+    sta tgt+1
+    jsr calibrate
+    bcc +
+    rts
++   lda #F_SPEED
+    jsr measure2
+    bcc +
+    rts
++   jsr compute_mhz
+    jsr acc_to_num
+    jsr logpos
+    ldx idx
+    sta wl_pos,x
+    ; value to show: MHz, or microseconds for one access
+    ldx idx
+    jsr wl_ptr
+    ldy #5
+    lda (tp),y
+    bpl .store
+    lda acc                 ; us * 100 = cycles * 10000 / (32 * MHz * 100)
+    sta dv
+    lda acc+1
+    sta dv+1
+    lda acc+2
+    sta dv+2
+    ldx #5
+-   asl dv
+    rol dv+1
+    rol dv+2
+    dex
+    bne -
+    lda dv
+    ora dv+1
+    ora dv+2
+    bne +
+    inc dv
++   lda itc
+    ldy itc+1
+    jsr acc_set16
+    lda #<10000
+    ldy #>10000
+    jsr acc_mul16
+    jsr acc_div
+.store
+    lda idx
+    asl
+    adc idx
+    tax
+    lda acc
+    sta wl_val,x
+    lda acc+1
+    sta wl_val+1,x
+    lda acc+2
+    sta wl_val+2,x
+    ldx idx
+    lda #1
+    sta wl_state,x
+    jsr draw_wl
+.skip
+    jsr keys
+    lda restart
+    bne .fail
+    inc idx
+    lda idx
+    cmp #NWL
+    beq .fail
+    jmp .next
+.fail
+    rts
+
+; Print the 10-character name at the end of entry tp.
+put_name_cy
+    ldy #CYSIZE-10
+    bne +
+put_name_wl
+    ldy #WLSIZE-10
++   lda #10
+    sta t0
+-   lda (tp),y
+    jsr putc
+    iny
+    dec t0
+    bne -
+    rts
+
+; ================================================================ cycles
+!zone cycles
+do_cycles
+    lda #0
+    sta natflag
+    lda #1
+    sta xinit
+    sta yinit
+    lda #<s_cycles
+    ldy #>s_cycles
+    jsr status
+    ; R from the NOP loop: 64 chunks in a frame
+    lda #<t_nop
+    sta mcall+1
+    lda #>t_nop
+    sta mcall+2
+    lda #64
+    sta tgt
+    lda #0
+    sta tgt+1
+    jsr calibrate
+    bcc +
+    rts
++   lda rlo
+    sta cyr
+    lda rhi
+    sta cyr+1
+    lda #F_CYCLE
+    jsr measure_w
+    bcc +
+    rts
++   jsr centre
+    lda chunks
+    sta cn
+    lda chunks+1
+    sta cn+1
+    lda #<t_empty
+    sta mcall+1
+    lda #>t_empty
+    sta mcall+2
+    lda #F_CYCLE
+    jsr measure_w
+    bcc +
+    rts
++   jsr centre
+    lda chunks
+    sta c0
+    lda chunks+1
+    sta c0+1
+    lda #0
+    sta idx
+.next
+    ldx idx
+    lda cy_slot,x
+    bpl +
+    jmp .skip
++   jsr cy_ptr
+    jsr set_call
+    ldy #7
+    lda (tp),y
+    and #$80
+    sta natflag
+    lda cyr
+    sta rlo
+    lda cyr+1
+    sta rhi
+    lda #F_CYCLE
+    jsr measure_w
+    bcc +
+    rts
++   jsr centre
+    ; cycles * 100 = (c0 - cx) * cn * scale / cx / (c0 - cn)
+    sec
+    lda c0
+    sbc chunks
+    tax
+    lda c0+1
+    sbc chunks+1
+    tay
+    bcs +
+    ldx #0
+    ldy #0
++   txa
+    jsr acc_set16
+    lda cn
+    ldy cn+1
+    jsr acc_mul16
+    ldx idx
+    jsr cy_ptr
+    ldy #2
+    lda (tp),y
+    pha
+    iny
+    lda (tp),y
+    tay
+    pla
+    jsr acc_mul16
+    lda chunks
+    sta dv
+    lda chunks+1
+    sta dv+1
+    lda #0
+    sta dv+2
+    jsr acc_div
+    sec
+    lda c0
+    sbc cn
+    sta dv
+    lda c0+1
+    sbc cn+1
+    sta dv+1
+    lda dv
+    ora dv+1
+    bne +
+    inc dv
++   ; round to nearest
+    lda dv+1
+    lsr
+    tay
+    lda dv
+    ror
+    jsr acc_add16
+    jsr acc_div
+    lda acc+2
+    ora acc+3
+    beq +
+    lda #$FF
+    sta acc
+    sta acc+1
++   lda idx
+    asl
+    tax
+    lda acc
+    sta cy_res,x
+    lda acc+1
+    sta cy_res+1,x
+    ; compare with the data sheet: within 0.12 of a cycle
+    ldx idx
+    jsr cy_ptr
+    jsr cy_dev
+    ldx idx
+    ldy #1
+    lda t1
+    bne +
+    lda t0
+    cmp #13
+    bcc ++
++   ldy #2
+++  tya
+    sta cy_state,x
+    lda view
+    beq +
+    jsr draw_cy
++   jsr draw_cysum
+.skip
+    jsr keys
+    lda restart
+    bne .out
+    inc idx
+    lda idx
+    cmp #NCY
+    beq .out
+    jmp .next
+.out
+    lda #0
+    sta natflag
+    rts
+
+; The count includes the chunk that was running at the last frame edge;
+; on average half of it lies past the edge. chunks = 2 * chunks - 1 takes
+; that half off. All three counts in the ratio get the same factor of 2.
+centre
+    asl chunks
+    rol chunks+1
+    lda chunks
+    bne +
+    dec chunks+1
++   dec chunks
+    rts
+
+; t1:t0 = |result - expected * 100| for entry tp, test idx
+cy_dev
+    ldy cpu
+    iny
+    iny
+    iny
+    iny
+    lda (tp),y
+    ldy #0
+    jsr acc_set16
+    lda #100
+    ldy #0
+    jsr acc_mul16
+    lda idx
+    asl
+    tax
+    sec
+    lda cy_res,x
+    sbc acc
+    sta t0
+    lda cy_res+1,x
+    sbc acc+1
+    sta t1
+    bcs +
+    sec
+    lda #0
+    sbc t0
+    sta t0
+    lda #0
+    sbc t1
+    sta t1
++   rts
+
+; ================================================================ keys
+!zone keys
+keys
+    lda KBD
+    bmi +
+    rts
++   bit KBDSTRB
+    and #$7F
+    cmp #$60
+    bcc +
+    and #$5F                ; upper case
++   cmp #'Q'
+    beq .quit
+    cmp #$1B
+    beq .quit
+    cmp #'C'
+    beq .view
+    cmp #'L'
+    beq .lock
+    cmp #'V'
+    beq .video
+    cmp #'T'
+    beq .shrkey
+    cmp #' '
+    bne +
+    lda #1
+    sta restart
++   rts
+.quit
+    jmp quit
+.view
+    lda view
+    eor #1
+    sta view
+    jmp draw_all
+.lock
+    lda lockon
+    eor #1
+    sta lockon
+    sta C074
+    lda #1
+    sta restart
+    jmp draw_info
+.shrkey                     ; T: the same switch, only where SHR shows
+    lda shrok
+    bne .video
+    rts
+.video
+    lda hasaux
+    beq +
+    lda gfx
+    eor #$80
+    sta gfx
+    jsr init_slots
+    jsr video_init
+    jsr draw_all
+    lda #1
+    sta restart
++   rts
+
+; "MEASURING: " and the text at Y:A, on the dashboard only.
+!zone status
+status
+    ldx view
+    beq +
+    rts
++   pha
+    tya
+    pha
+    +COLOR C_DIM, C_BG
+    +PRINT 0, 22, s_meas
+    pla
+    tay
+    pla
+    jsr puts
+    +COLOR C_WHITE, C_BG
+    rts
+
+!zone no_vbl
+no_vbl
+    +COLOR C_RED, C_BG
+    +PRINT 0, 22, s_novbl
+    +COLOR C_WHITE, C_BG
+-   jsr keys
+    lda KBD
+    bpl +
+    rts
++   jsr vbl_probe
+    bcs -
+    +PRINT 0, 22, s_blank
+    rts
+
+; ================================================================ display
+!zone video
+video_init
+    sta STORE80OFF
+    sta COL80OFF
+    sta RAMWRTOFF
+    bit gfx
+    bmi .shr
+    lda hasaux
+    beq +
+    lda #$01
+    sta NEWVIDEO
++   sta TXTSET
+    sta PAGE1
+    rts
+.shr
+    lda machine
+    cmp #5
+    bne +
+    lda SHADOW              ; IIgs: let bank 1 writes reach the SHR screen
+    sta gsshadow
+    and #$F7
+    sta SHADOW
++   jsr shr_clear
+    lda #$C1
+    sta NEWVIDEO
+    rts
+
+; Clear AUX $2000-$9DFF and load the palette.
+shr_clear
+    lda #0
+    sta sptr
+    lda #$20
+    sta sptr+1
+    sta RAMWRTON
+    ldy #0
+    lda #0
+-   sta (sptr),y
+    iny
+    bne -
+    inc sptr+1
+    ldx sptr+1
+    cpx #$9E
+    bne -
+    ldy #31
+-   lda palette,y
+    sta $9E00,y
+    dey
+    bpl -
+    sta RAMWRTOFF
+    rts
+
+text_clear
+    ldx #23
+.r  lda txt_lo,x
+    sta sptr
+    lda txt_hi,x
+    sta sptr+1
+    ldy #39
+    lda #$A0
+-   sta (sptr),y
+    dey
+    bpl -
+    dex
+    bpl .r
+    rts
+
+cls
+    bit gfx
+    bmi shr_clear
+    bpl text_clear
+
+gotoxy                      ; X = column, Y = row
+    txa
+    asl
+    asl
+    sta xb
+    sty yrow
+    rts
+
+setcolor                    ; A = ink, X = paper
+    sta fg
+    stx bg
+    txa
+    asl
+    asl
+    asl
+    asl
+    sta t0                  ; paper, left pixel
+    lda fg
+    asl
+    asl
+    asl
+    asl
+    sta t1                  ; ink, left pixel
+    lda t0
+    ora bg
+    sta pair
+    lda t1
+    ora bg
+    sta pair+1
+    lda t0
+    ora fg
+    sta pair+2
+    lda t1
+    ora fg
+    sta pair+3
+    rts
+
+puts                        ; Y:A = text, 0 ends it
+    sta strp
+    sty strp+1
+    ldy #0
+-   lda (strp),y
+    beq +
+    jsr putc
+    iny
+    bne -
++   rts
+
+; Draw character A at xb, yrow and move right. Keeps X and Y.
+!zone putc
+putc
+    bit bigflag
+    bpl +
+    bit gfx
+    bpl +
+    jmp bigputc
++   stx psx
+    sty psy
+    bit gfx
+    bmi .shr
+    ldx yrow
+    cpx #24
+    bcs .tdone
+    ldx bg
+    beq +
+    and #$3F                ; inverse
+    bpl ++
++   ora #$80
+++  pha
+    ldx yrow
+    lda txt_lo,x
+    sta sptr
+    lda txt_hi,x
+    sta sptr+1
+    lda xb
+    lsr
+    lsr
+    tay
+    pla
+    cpy #40
+    bcs .tdone
+    sta (sptr),y
+.tdone
+    jmp .adv
+.shr
+    sec
+    sbc #32
+    sta fptr
+    lda #0
+    sta fptr+1
+    asl fptr
+    rol fptr+1
+    asl fptr
+    rol fptr+1
+    asl fptr
+    rol fptr+1
+    clc
+    lda fptr
+    adc #<font
+    sta fptr
+    lda fptr+1
+    adc #>font
+    sta fptr+1
+    jsr rowtoline
+    lda #0
+    sta gi
+    sta RAMWRTON
+.row
+    ldx line
+    clc
+    lda shr_lo,x
+    adc xb
+    sta sptr
+    lda shr_hi,x
+    adc #0
+    sta sptr+1
+    ldy gi
+    lda (fptr),y
+    sta gbits
+    ldy #0
+-   lda gbits
+    and #3
+    tax
+    lda pair,x
+    sta (sptr),y
+    lsr gbits
+    lsr gbits
+    iny
+    cpy #4
+    bne -
+    inc line
+    inc gi
+    lda gi
+    cmp #8
+    bne .row
+    sta RAMWRTOFF
+.adv
+    clc
+    lda xb
+    adc #4
+    sta xb
+    ldx psx
+    ldy psy
+    rts
+
+; line = first SHR line of text row yrow. The dashboard has a little air
+; between its parts; the cycle table uses plain 8-line rows.
+rowtoline
+    ldx yrow
+    lda view
+    beq +
+    txa
+    clc
+    adc #25
+    tax
++   lda rowline,x
+    sta line
+    rts
+rowline
+    !byte 1, 12, 20, 24, 32, 44, 52, 64, 72, 80, 88, 96, 104
+    !byte 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 192
+    !byte 1, 11, 19, 27, 35, 43, 51, 59, 67, 75, 83, 91, 99
+    !byte 107, 115, 123, 131, 139, 147, 155, 163, 171, 179, 190, 190
+
+; Character A at twice the size (SHR only; putc sends it here).
+!zone bigputc
+bigputc
+    stx psx
+    sty psy
+    sec
+    sbc #32
+    sta fptr
+    lda #0
+    sta fptr+1
+    asl fptr
+    rol fptr+1
+    asl fptr
+    rol fptr+1
+    asl fptr
+    rol fptr+1
+    clc
+    lda fptr
+    adc #<font
+    sta fptr
+    lda fptr+1
+    adc #>font
+    sta fptr+1
+    jsr rowtoline
+    lda #0
+    sta gi
+    sta RAMWRTON
+.row
+    ldx line
+    clc
+    lda shr_lo,x
+    adc xb
+    sta sptr
+    lda shr_hi,x
+    adc #0
+    sta sptr+1
+    ldy gi
+    tya
+    lsr
+    tay
+    lda (fptr),y
+    sta gbits
+    ldy #0
+-   ldx #0
+    lsr gbits
+    bcc +
+    ldx #3
++   lda pair,x
+    sta (sptr),y
+    iny
+    cpy #8
+    bne -
+    inc line
+    inc gi
+    lda gi
+    cmp #16
+    bne .row
+    sta RAMWRTOFF
+    clc
+    lda xb
+    adc #8
+    sta xb
+    ldx psx
+    ldy psy
+    rts
+
+; Bar: barx (SHR byte), bary (row), barw bytes wide, barn bytes lit,
+; barc colour byte. bargrad <> 0 takes the colour from gradtab.
+!zone bar
+bar
+    bit gfx
+    bmi .shr
+    ldx bary
+    lda txt_lo,x
+    sta sptr
+    lda txt_hi,x
+    sta sptr+1
+    lda barx
+    lsr
+    lsr
+    tay
+    lda barw
+    lsr
+    lsr
+    sta t0
+    lda barn
+    clc
+    adc #3
+    lsr
+    lsr
+    sta t1
+    ldx #0
+-   lda #$20                ; inverse space
+    cpx t1
+    bcc +
+    lda #$AD                ; '-'
++   sta (sptr),y
+    iny
+    inx
+    cpx t0
+    bne -
+    rts
+.shr
+    lda bary
+    sta yrow
+    jsr rowtoline
+    inc line
+    lda #6
+    sta gi
+    sta RAMWRTON
+.row
+    ldx line
+    clc
+    lda shr_lo,x
+    adc barx
+    sta sptr
+    lda shr_hi,x
+    adc #0
+    sta sptr+1
+    ldy #0
+-   cpy barn
+    bcs .off
+    ldx bargrad
+    beq +
+    lda gradtab,y
+    bne .put
++   lda barc
+    bne .put
+.off
+    lda #C_TRACK*17
+.put
+    sta (sptr),y
+    iny
+    cpy barw
+    bne -
+    inc line
+    dec gi
+    bne .row
+    sta RAMWRTOFF
+    rts
+
+; One SHR byte A at byte column X, line Y.
+!zone plot
+plot
+    pha
+    clc
+    txa
+    adc shr_lo,y
+    sta sptr
+    lda shr_hi,y
+    adc #0
+    sta sptr+1
+    pla
+    ldy #0
+    sta RAMWRTON
+    sta (sptr),y
+    sta RAMWRTOFF
+    rts
+
+; ================================================================ screens
+; Lines 0 and 9 in the title colour, so the bar is 10 lines high.
+!zone titlebar
+titlebar
+    bit gfx
+    bmi +
+    rts
++   lda #C_TITLE*17
+    ldx #0
+    jsr .line
+    lda #C_EDGE*17          ; bottom line of the bar: a softer edge
+    ldx #9
+.line
+    pha
+    clc
+    lda shr_lo,x
+    sta sptr
+    lda shr_hi,x
+    sta sptr+1
+    ldy #159
+    pla
+    sta RAMWRTON
+-   sta (sptr),y
+    dey
+    cpy #$FF
+    bne -
+    sta RAMWRTOFF
+    rts
+
+!zone draw
+draw_all
+    lda idx
+    pha
+    jsr .all
+    pla
+    sta idx
+    rts
+.all
+    jsr cls
+    lda view
+    beq +
+    jmp draw_cyview
++   +COLOR C_WHITE, C_TITLE
+    +PRINT 0, 0, s_tblank
+    ; 34 characters in 40 columns: three clear on each side
+    +PRINT 3, 0, s_title
+    jsr titlebar
+    +COLOR C_WHITE, C_BG
+    jsr draw_info
+    lda hdvalid
+    beq +
+    jsr draw_head
++   jsr draw_scale
+    lda jitvalid
+    beq +
+    jsr draw_jitter
++   +COLOR C_GREY, C_BG
+    +PRINT 0, 7, s_wlhead
+    +PRINT 35, 7, s_wlmhz
+    +PRINT 0, 23, s_keys
+    +COLOR C_WHITE, C_BG
+    lda #0
+    sta idx
+-   jsr draw_wl
+    inc idx
+    lda idx
+    cmp #NWL
+    bne -
+    jsr draw_poll
+    jmp draw_cysum
+
+; How long the machine holds a $C019 read, from the headline run.
+draw_poll
+    lda view
+    beq +
+-   rts
++   lda pollvalid
+    beq -
+    +COLOR C_WHITE, C_BG
+    +PRINT 0, 20, s_poll
+    ldx #32
+    ldy #20
+    jsr gotoxy
+    ldx #2
+-   lda pollv,x
+    sta num,x
+    dex
+    bpl -
+    lda #2
+    ldx #6
+    jsr fmt
+    lda #<s_us
+    ldy #>s_us
+    jmp puts
+
+; CPU, ROM, frame rate, 1 MHz lock marker
+draw_info
+    lda view
+    beq +
+    rts
++   +COLOR C_GREY, C_BG
+    +PRINT 0, 1, s_cpu
+    +PRINT 11, 1, s_rom
+    +COLOR C_CYAN, C_BG
+    ldx #4
+    ldy #1
+    jsr gotoxy
+    lda cpu
+    asl
+    asl
+    asl
+    clc
+    adc #<s_cpus
+    pha
+    lda #0
+    adc #>s_cpus
+    tay
+    pla
+    jsr puts
+    ldx #15
+    ldy #1
+    jsr gotoxy
+    lda machine
+    asl
+    asl
+    asl
+    clc
+    adc #<s_machs
+    pha
+    lda #0
+    adc #>s_machs
+    tay
+    pla
+    jsr puts
+    ldx #24
+    ldy #1
+    jsr gotoxy
+    lda std
+    asl
+    asl
+    asl
+    clc
+    adc #<s_stds
+    pha
+    lda #0
+    adc #>s_stds
+    tay
+    pla
+    jsr puts
+    lda lockon
+    beq +
+    +COLOR C_BG, C_ORANGE
+    +PRINT 32, 1, s_lockon
+    +COLOR C_WHITE, C_BG
+    rts
++   +COLOR C_WHITE, C_BG
+    +PRINT 32, 1, s_lockoff
+    rts
+
+; Big speed figure, multiple of stock, and the gauge
+draw_head
+    lda view
+    beq +
+    rts
++   +COLOR C_YELLOW, C_BG
+    ; clear the figure and the MHZ / X text beside it (columns 1-21 of
+    ; rows 3 and 4), so a shorter value leaves nothing behind
+    ldy #3
+--  ldx #1
+    jsr gotoxy
+    ldx #21
+-   lda #' '
+    jsr putc
+    dex
+    bne -
+    iny
+    cpy #5
+    bne --
+    ldx #1
+    ldy #3
+    jsr gotoxy
+    ldx #2
+-   lda hdmhz,x
+    sta num,x
+    dex
+    bpl -
+    ; build the text on the stack through fmt's normal path: print to a
+    ; buffer by pointing putc at big characters
+    lda #$80
+    sta bigflag
+    lda #2
+    ldx #6
+    jsr fmt
+    lda #0
+    sta bigflag
+    +COLOR C_WHITE, C_BG
+    +PRINT 14, 3, s_mhz
+    +COLOR C_GREY, C_BG
+    +PRINT 14, 4, s_times
+    +COLOR C_WHITE, C_BG
+    ldx #15
+    ldy #4
+    jsr gotoxy
+    ldx #2
+-   lda hdfac,x
+    sta num,x
+    dex
+    bpl -
+    lda #2
+    ldx #0
+    jsr fmt
+    lda #<s_2sp
+    ldy #>s_2sp
+    jsr puts
+    ; gauge
+    ldx #2
+-   lda hdmhz,x
+    sta num,x
+    dex
+    bpl -
+    jsr logpos
+    sta t0                  ; bytes = pos * 9 / 16
+    lda #0
+    sta t1
+    lda t0
+    asl
+    rol t1
+    asl
+    rol t1
+    asl
+    rol t1
+    clc
+    adc t0
+    sta t0
+    bcc +
+    inc t1
++   ldx #4
+-   lsr t1
+    ror t0
+    dex
+    bne -
+    lda t0
+    bne +
+    lda #1
++   sta barn
+    lda #8
+    sta barx
+    lda #5
+    sta bary
+    lda #144
+    sta barw
+    lda #1
+    sta bargrad
+    jsr bar
+    lda #0
+    sta bargrad
+    rts
+
+; Gauge labels: 1, 2, 4 ... 256 MHz, 18 bytes apart
+draw_scale
+    +COLOR C_GREY, C_BG
+    lda #<lab_gauge
+    ldy #>lab_gauge
+    ldx #6
+    jsr labels
+    lda #<lab_wl
+    ldy #>lab_wl
+    ldx #7
+    jsr labels
+    bit gfx
+    bpl +
+    lda #0                  ; ticks under the gauge
+    sta t2
+-   ldx t2
+    lda tick_x,x
+    tax
+    ldy #51
+    lda #C_GREY*17
+    jsr plot
+    inc t2
+    lda t2
+    cmp #9
+    bne -
++   +COLOR C_WHITE, C_BG
+    ; an empty gauge until the first figure is in
+    lda #0
+    sta barn
+    sta bargrad
+    lda #8
+    sta barx
+    lda #5
+    sta bary
+    lda #144
+    sta barw
+    lda hdvalid
+    bne +
+    jsr bar
++   rts
+; Labels on row X from the list at Y:A: a byte column, then four bytes of
+; text; $FF ends the list.
+labels
+    sta p1
+    sty p1+1
+    stx yrow
+--  ldy #0
+    lda (p1),y
+    cmp #$FF
+    beq +
+    sta xb
+-   iny
+    lda (p1),y
+    beq ++
+    jsr putc
+    cpy #4
+    bne -
+++  clc
+    lda p1
+    adc #5
+    sta p1
+    bcc --
+    inc p1+1
+    bne --
++   rts
+tick_x  !byte 8, 26, 44, 62, 80, 98, 116, 134, 151
+
+; Spread figure and one mark for each frame
+draw_jitter
+    lda view
+    beq +
+    rts
++   +COLOR C_GREY, C_BG
+    +PRINT 22, 3, s_jit
+    +COLOR C_WHITE, C_BG
+    ldx #22
+    ldy #4
+    jsr gotoxy
+    ldx #2
+-   lda jitv,x
+    sta num,x
+    dex
+    bpl -
+    lda #3
+    ldx #6
+    jsr fmt
+    lda #'%'
+    jsr putc
+    bit gfx
+    bmi +
+    rts
++   ; 39 marks at byte columns 120..158, lines 24..39; the middle line is
+    ; the mean and one line is 0.05 percent
+    lda #1
+    sta t3
+.col
+    lda #24                 ; clear the column
+    sta t2
+-   ldx t3
+    txa
+    clc
+    adc #119
+    tax
+    ldy t2
+    lda #C_TRACK*17
+    jsr plot
+    inc t2
+    lda t2
+    cmp #40
+    bne -
+    lda jitv
+    ora jitv+1
+    ora jitv+2
+    bne +
+    ldy #31                 ; nothing above the limit of the count: flat
+    bne .mark
++   ; offset = (sample - mean) * 2000 / mean, clamped to -8..7
+    ldx t3
+    sec
+    lda flog,x
+    sbc fmean
+    sta t0
+    lda flog+41,x
+    sbc fmean+1
+    sta t1
+    php
+    bcs +
+    sec
+    lda #0
+    sbc t0
+    sta t0
+    lda #0
+    sbc t1
+    sta t1
++   lda t0
+    ldy t1
+    jsr acc_set16
+    lda #<2000
+    ldy #>2000
+    jsr acc_mul16
+    lda fmean
+    sta dv
+    lda fmean+1
+    sta dv+1
+    lda #0
+    sta dv+2
+    jsr acc_div
+    lda acc+1
+    bne +
+    lda acc
+    cmp #8
+    bcc ++
++   lda #7
+++  plp
+    bcs +
+    clc                     ; below the mean: draw lower
+    adc #32
+    jmp ++
++   sta t0
+    lda #31
+    sec
+    sbc t0
+++  tay
+.mark
+    lda t3
+    clc
+    adc #119
+    tax
+    lda #C_CYAN*17
+    jsr plot
+    inc t3
+    lda t3
+    cmp #F_JITTER
+    beq +
+    jmp .col
++   rts
+
+; Workload row idx
+!zone draw_wl
+draw_wl
+    lda view
+    beq +
+    rts
++   ldx idx
+    lda wl_slot,x
+    bpl +
+    rts
++   clc
+    adc #8
+    sta bary
+    jsr wl_ptr
+    +COLOR C_WHITE, C_BG
+    ldx #0
+    ldy bary
+    jsr gotoxy
+    jsr put_name_wl
+    lda #44
+    sta barx
+    lda #80
+    sta barw
+    lda #0
+    sta bargrad
+    sta barn
+    ldy #6
+    lda (tp),y
+    sta barc
+    ldx idx
+    lda wl_state,x
+    beq .draw
+    lda wl_pos,x            ; bytes = pos * 10 / 32
+    sta t0
+    lda #0
+    sta t1
+    lda t0
+    asl
+    rol t1
+    asl
+    rol t1
+    clc
+    adc t0
+    sta t0
+    bcc +
+    inc t1
++   asl t0
+    rol t1
+    ldx #5
+-   lsr t1
+    ror t0
+    dex
+    bne -
+    lda t0
+    bne +
+    lda #1
++   sta barn
+.draw
+    jsr bar
+    ldx #32
+    ldy bary
+    jsr gotoxy
+    ldx idx
+    lda wl_state,x
+    bne +
+    lda #<s_none
+    ldy #>s_none
+    jmp puts
++   lda idx
+    asl
+    adc idx
+    tax
+    lda wl_val,x
+    sta num
+    lda wl_val+1,x
+    sta num+1
+    lda wl_val+2,x
+    sta num+2
+    lda #2
+    ldx #6
+    jsr fmt
+    ldx idx
+    jsr wl_ptr
+    ldy #5
+    lda (tp),y
+    bpl +
+    lda #<s_us
+    ldy #>s_us
+    jmp puts
++   lda #<s_2sp
+    ldy #>s_2sp
+    jmp puts
+
+; Cycle check summary line (row 21 of the dashboard, row 23 of the table)
+!zone draw_cysum
+draw_cysum
+    lda #0
+    sta cyok
+    sta t2                  ; measured
+    sta cyworst
+    sta cyworst+1
+    lda idx
+    pha
+    lda #0
+    sta idx
+.l  ldx idx
+    lda cy_slot,x
+    bmi .n
+    lda cy_state,x
+    beq .n
+    inc t2
+    cmp #1
+    bne +
+    inc cyok
++   jsr cy_ptr
+    jsr cy_dev
+    lda cyworst
+    cmp t0
+    lda cyworst+1
+    sbc t1
+    bcs .n
+    lda t0
+    sta cyworst
+    lda t1
+    sta cyworst+1
+.n  inc idx
+    lda idx
+    cmp #NCY
+    bne .l
+    pla
+    sta idx
+    ldx #0
+    ldy #21
+    lda view
+    beq +
+    ldy #23
++   jsr gotoxy
+    +COLOR C_GREY, C_BG
+    lda #<s_cysum
+    ldy #>s_cysum
+    jsr puts
+    lda t2
+    bne +
+    lda #<s_wait
+    ldy #>s_wait
+    jmp puts
++   lda cyok
+    cmp t2
+    beq +
+    +COLOR C_ORANGE, C_BG
+    jmp ++
++   +COLOR C_GREEN, C_BG
+++  lda cyok
+    sta num
+    lda #0
+    sta num+1
+    sta num+2
+    ldx #2
+    jsr fmt                 ; A = 0 decimals
+    lda #'/'
+    jsr putc
+    lda t2
+    sta num
+    lda #0
+    sta num+1
+    sta num+2
+    ldx #1
+    jsr fmt
+    lda #<s_match
+    ldy #>s_match
+    jsr puts
+    +COLOR C_WHITE, C_BG
+    lda cyworst
+    sta num
+    lda cyworst+1
+    sta num+1
+    lda #0
+    sta num+2
+    lda #2
+    ldx #5
+    jsr fmt
+    lda #' '
+    jmp putc
+
+; The cycle table
+!zone draw_cyview
+draw_cyview
+    +COLOR C_WHITE, C_TITLE
+    +PRINT 0, 0, s_cytitle
+    jsr titlebar
+    +COLOR C_GREY, C_BG
+    +PRINT 0, 1, s_cyhead
+    +PRINT 20, 1, s_cyhead
+    +PRINT 34, 23, s_cykeys
+    lda #0
+    sta idx
+-   jsr draw_cy
+    inc idx
+    lda idx
+    cmp #NCY
+    bne -
+    jmp draw_cysum
+
+; Cell for cycle test idx
+draw_cy
+    ldx idx
+    lda cy_slot,x
+    bpl +
+    rts
++   sta t2
+    ldx #0
+    cmp #21
+    bcc +
+    sbc #21
+    ldx #20
++   clc
+    adc #2
+    tay
+    jsr gotoxy
+    ldx idx
+    jsr cy_ptr
+    +COLOR C_WHITE, C_BG
+    jsr put_name_cy
+    +COLOR C_GREY, C_BG
+    ldy cpu
+    iny
+    iny
+    iny
+    iny
+    lda (tp),y
+    sta num
+    lda #0
+    sta num+1
+    sta num+2
+    ldx #3
+    jsr fmt
+    ldx idx
+    lda cy_state,x
+    bne +
+    lda #<s_cynone
+    ldy #>s_cynone
+    jmp puts
++   cmp #1
+    bne +
+    +COLOR C_GREEN, C_BG
+    jmp ++
++   +COLOR C_RED, C_BG
+++  lda idx
+    asl
+    tax
+    lda cy_res,x
+    sta num
+    lda cy_res+1,x
+    sta num+1
+    lda #0
+    sta num+2
+    lda #2
+    ldx #6
+    jsr fmt
+    ldx idx
+    lda cy_state,x
+    cmp #2
+    bne +
+    lda #'!'
+    jmp putc
++   lda #' '
+    jmp putc
+
+; fmt prints through putc; this flag sends it to bigputc instead.
+bigflag !byte 0
+
+; ================================================================ text
+s_title     !text "APPLE //E //C IIGS SPEED DASHBOARD", 0
+s_cytitle   !text " CYCLE COUNTS (NOP = 2)                 ", 0
+s_cpu       !text "CPU", 0
+s_rom       !text "ROM", 0
+s_cpus      !text "6502   ", 0
+            !text "65C02  ", 0
+            !text "65816  ", 0
+s_machs     !text "II     ", 0
+            !text "II+    ", 0
+            !text "//E    ", 0
+            !text "//E ENH", 0
+            !text "//C    ", 0
+            !text "IIGS   ", 0
+s_stds      !text "60 HZ  ", 0
+            !text "50 HZ  ", 0
+s_lockon    !text "1MHZ ON", 0
+s_lockoff   !text "       ", 0
+s_mhz       !text "MHZ", 0
+s_times     !text "X", 0
+s_jit       !text "SPREAD", 0
+s_wlhead    !text "WORKLOAD", 0
+s_wlmhz     !text "MHZ", 0
+s_keys      !text "C:CYCLES L:1MHZ V:VIEW SPACE:AGAIN Q:END", 0
+s_cykeys    !text "C:BACK", 0
+s_cyhead    !text "CODE     WANT   GOT ", 0
+s_cysum     !text "CYCLE CHECK ", 0
+s_wait      !text "NOT RUN YET             ", 0
+s_match     !text " OK, WORST", 0
+s_meas      !text "MEASURING: ", 0
+s_mixed     !text "MIXED CODE", 0
+s_jitter    !text "SPREAD    ", 0
+s_cycles    !text "CYCLES    ", 0
+s_novbl     !text "NO FRAME SIGNAL AT $C019: CANNOT TIME   ", 0
+s_blank     !text "                                        ", 0
+s_none      !text "    --  ", 0
+s_cynone    !text "    -- ", 0
+s_us        !text "US", 0
+s_poll      !text "$C019 WAIT", 0
+s_2sp       !text "  ", 0
+lab_gauge
+    !byte 6
+    !text "1", 0, 0, 0
+    !byte 24
+    !text "2", 0, 0, 0
+    !byte 42
+    !text "4", 0, 0, 0
+    !byte 60
+    !text "8", 0, 0, 0
+    !byte 76
+    !text "16", 0, 0
+    !byte 94
+    !text "32", 0, 0
+    !byte 112
+    !text "64", 0, 0
+    !byte 128
+    !text "128", 0
+    !byte 146
+    !text "256", 0
+    !byte $FF
+lab_wl
+    !byte 44
+    !text "1", 0, 0, 0
+    !byte 64
+    !text "4", 0, 0, 0
+    !byte 82
+    !text "16", 0, 0
+    !byte 102
+    !text "64", 0, 0
+    !byte 120
+    !text "256", 0
+    !byte $FF
+
+palette
+    !word $0012, $0234, $089A, $0EEF, $03D5, $0FD3, $0F83, $0F44
+    !word $039F, $04DD, $0158, $0B6F, $0567, $0135, $0000, $0FFF
+
+; gauge colour for each doubling, 1-2 MHz first
+gcols
+    !byte C_BLUE*17, C_CYAN*17, C_GREEN*17, C_GREEN*17
+    !byte C_YELLOW*17, C_YELLOW*17, C_ORANGE*17, C_RED*17
+
+; SHR line addresses
+shr_lo
+    !for i, 200 { !byte <($2000 + 160 * (i - 1)) }
+shr_hi
+    !for i, 200 { !byte >($2000 + 160 * (i - 1)) }
+txt_lo
+    !for i, 24 { !byte <($0400 + ((i - 1) & 7) * $80 + ((i - 1) >> 3) * $28) }
+txt_hi
+    !for i, 24 { !byte >($0400 + ((i - 1) & 7) * $80 + ((i - 1) >> 3) * $28) }
+
+font
+    !binary "assets/font7x8.bin"
+
+; ================================================================ tables
+; Workloads: routine, cycles for one pass (body + 10), extra cycles in a
+; chunk, flags, bar colour, name.
+; Flags: bits 0-1 lowest CPU; $10 text display only; $20 SHR only;
+; $40 native mode; $80 show microseconds for one access.
+wl_tab
+    !word w_reg,    58
+    !byte 0, 0, C_GREEN*17
+    !text "REGISTERS "
+    !word w_zp,     74
+    !byte 0, 0, C_GREEN*17
+    !text "ZERO PAGE "
+    !word w_stack,  88
+    !byte 0, 0, C_GREEN*17
+    !text "STACK     "
+    !word w_readhot, 58
+    !byte 0, 0, C_CYAN*17
+    !text "READ 256B "
+    !word w_read4k, 80
+    !byte 0, 0, C_CYAN*17
+    !text "READ 4K   "
+    !word w_write4k, 88
+    !byte 0, 0, C_BLUE*17
+    !text "WRITE 4K  "
+    !word w_copy,   98
+    !byte 0, 0, C_BLUE*17
+    !text "COPY 256B "
+    !word w_rom,    58
+    !byte 0, 0, C_CYAN*17
+    !text "READ ROM  "
+    !word w_copy16, 76
+    !byte 0, $42, C_PURPLE*17
+    !text "COPY 16BIT"
+    !word w_mvn,    137
+    !byte 0, $42, C_PURPLE*17
+    !text "MVN       "
+    !word w_video_t, 76
+    !byte 0, $10, C_ORANGE*17
+    !text "SCREEN WR "
+    !word w_video_s, 76
+    !byte 8, $20, C_ORANGE*17
+    !text "SCREEN WR "
+    !word w_bus,    138
+    !byte 0, $80, C_RED*17
+    !text "$C000 READ"
+!if * - wl_tab != NWL * WLSIZE { !error "workload table size" }
+
+; Cycle tests: routine, scale (1600 / copies in the body), cycles on a
+; 6502, 65C02 and 65816 (0 = not on that CPU), flags ($80 native), name.
+cy_tab
+    !word t_ldaimm, 200
+    !byte 2, 2, 2, 0
+    !text "LDA #     "
+    !word t_ldazp, 200
+    !byte 3, 3, 3, 0
+    !text "LDA ZP    "
+    !word t_ldaabs, 200
+    !byte 4, 4, 4, 0
+    !text "LDA ABS   "
+    !word t_ldaabx, 200
+    !byte 4, 4, 4, 0
+    !text "LDA ABS,X "
+    !word t_ldaabxp, 200
+    !byte 5, 5, 5, 0
+    !text "LDA ABS,X+"
+    !word t_ldaiy, 200
+    !byte 5, 5, 5, 0
+    !text "LDA (ZP),Y"
+    !word t_ldaiyp, 200
+    !byte 6, 6, 6, 0
+    !text "LDA (Z),Y+"
+    !word t_ldaix, 200
+    !byte 6, 6, 6, 0
+    !text "LDA (ZP,X)"
+    !word t_staabs, 200
+    !byte 4, 4, 4, 0
+    !text "STA ABS   "
+    !word t_staabx, 200
+    !byte 5, 5, 5, 0
+    !text "STA ABS,X "
+    !word t_staiy, 200
+    !byte 6, 6, 6, 0
+    !text "STA (ZP),Y"
+    !word t_incabs, 200
+    !byte 6, 6, 6, 0
+    !text "INC ABS   "
+    !word t_incabx, 200
+    !byte 7, 7, 7, 0
+    !text "INC ABS,X "
+    !word t_aslabx, 200
+    !byte 7, 6, 7, 0
+    !text "ASL ABS,X "
+    !word t_phapla, 200
+    !byte 7, 7, 7, 0
+    !text "PHA PLA   "
+    !word t_jsrrts, 200
+    !byte 12, 12, 12, 0
+    !text "JSR RTS   "
+    !word t_jmpabs, 200
+    !byte 3, 3, 3, 0
+    !text "JMP ABS   "
+    !word t_jmpind, 1600
+    !byte 5, 6, 5, 0
+    !text "JMP (ABS) "
+    !word t_bcctk, 200
+    !byte 5, 5, 5, 0
+    !text "CLC BCC TK"
+    !word t_bcsnt, 200
+    !byte 4, 4, 4, 0
+    !text "CLC BCS NT"
+    !word t_bccx, 1600
+    !byte 6, 6, 6, 0
+    !text "CLC BCC PG"
+    !word t_adcdec, 200
+    !byte 6, 7, 6, 0
+    !text "SED ADC CL"
+    ; 65C02 and up
+    !word t_ldaizp, 200
+    !byte 0, 5, 5, 0
+    !text "LDA (ZP)  "
+    !word t_stzabs, 200
+    !byte 0, 4, 4, 0
+    !text "STZ ABS   "
+    !word t_phxplx, 200
+    !byte 0, 7, 7, 0
+    !text "PHX PLX   "
+    !word t_bra, 200
+    !byte 0, 3, 3, 0
+    !text "BRA       "
+    !word t_jmpiax, 1600
+    !byte 0, 6, 6, 0
+    !text "JMP (A,X) "
+    ; 65816, emulation mode
+    !word t_ldalong, 200
+    !byte 0, 0, 5, 0
+    !text "LDA LONG  "
+    !word t_ldaily, 200
+    !byte 0, 0, 6, 0
+    !text "LDA [ZP],Y"
+    !word t_ldasr, 200
+    !byte 0, 0, 4, 0
+    !text "LDA 1,S   "
+    !word t_phbplb, 200
+    !byte 0, 0, 7, 0
+    !text "PHB PLB   "
+    !word t_xba, 200
+    !byte 0, 0, 3, 0
+    !text "XBA       "
+    !word t_jslrtl, 200
+    !byte 0, 0, 14, 0
+    !text "JSL RTL   "
+    !word t_brl, 200
+    !byte 0, 0, 4, 0
+    !text "BRL       "
+    !word t_mvn1, 400
+    !byte 0, 0, 14, 0
+    !text "MVN 1 BYTE"
+    ; 65816, native mode
+    !word t_bccx, 1600
+    !byte 0, 0, 5, $80
+    !text "N:CLC BCC+"
+    !word t_n16imm, 400
+    !byte 0, 0, 9, $80
+    !text "N:16 LDA #"
+    !word t_n16abs, 400
+    !byte 0, 0, 11, $80
+    !text "N:16 LDA A"
+    !word t_n16inc, 400
+    !byte 0, 0, 14, $80
+    !text "N:16 INC A"
+    !word t_n16pha, 400
+    !byte 0, 0, 15, $80
+    !text "N:16 PH PL"
+    !word t_nx16, 400
+    !byte 0, 0, 11, $80
+    !text "N:X16 A,X "
+    !word t_ndp, 800
+    !byte 0, 0, 24, $80
+    !text "N:D=1 LDA "
+!if * - cy_tab != NCY * CYSIZE { !error "cycle table size" }
+
+; ================================================================ workloads
+; Each body costs the same on a 6502, 65C02 and 65816.
+
+!if * > TESTS_AT { !error "code before the test bodies has grown" }
+!fill TESTS_AT - *, 0
+!zone w_mixed
+; The headline loop. It must give the CPU's speed, not the size of an
+; accelerator's cache, so it stays on a few bytes of data: X walks 0-15.
+; The Appletini TURBO cache has 64 four-byte words and picks a word from
+; the address: set = a[7:2] xor a[13:8] xor (a[15:14] * 2). Code and data
+; that share a set evict each other on every pass. With this code at
+; TESTS_AT ($8200) it takes sets $00-$0F; the data are placed in sets
+; $10-$13, $18-$1B, $1C-$1F and $33. Move the code and the sets move too.
+; The 65816 has its own cache of 256 words (vtw_acc_island.sv), with the
+; place {a[9:4] xor a[15:10], a[3:2]}: the code takes blocks $00-$03 and
+; the data blocks $04, $16, $27 and $0C, so they are apart there too.
+MIXA = HOT                  ; sets $10-$13
+MIXB = HOT + $120           ; sets $18-$1B
+MIXC = HOT + $230           ; sets $1C-$1F
+w_mixed                     ; 67 cycles
+.l  ldy #0
+    lda (ptrb),y            ; SCR+$FF, set $33
+    clc
+    adc zsum
+    sta zsum
+    lda MIXA,x
+    eor MIXB,x
+    pha
+    inx
+    txa
+    and #$0F
+    tax
+    pla
+    sta MIXC,x
+    jsr mixsub
+    lsr
+    sec
+    bcs +
++
+    +TAIL .l
+    rts
+mixsub
+    inc zcnt
+    rts
+!if >w_mixed != >mixsub { !error "w_mixed crosses a page" }
+!if w_mixed != $8200 { !error "w_mixed moved: work out the cache sets again" }
+!if mixsub + 3 > $8240 { !error "w_mixed has grown: work out the cache sets again" }
+
+!zone w_reg
+w_reg                       ; 48
+.l  !for i, 4 {
+        inx
+        dey
+        txa
+        eor #$5A
+        asl
+        tay
+    }
+    +TAIL .l
+    rts
+
+!zone w_zp
+w_zp                        ; 64
+.l  !for i, 4 {
+        lda zpt
+        clc
+        adc zpt2
+        sta zsum
+        inc zcnt
+    }
+    +TAIL .l
+    rts
+
+!zone w_stack
+w_stack                     ; 78
+.l  !for i, 3 {
+        pha
+        pla
+        jsr .sub
+        php
+        plp
+    }
+    +TAIL .l
+    rts
+.sub
+    rts
+
+!zone w_read4k
+w_read4k                    ; 70: 8 bytes, then step down a page at the wrap
+.l  !for i, 8 {
+        lda (wptr),y
+        iny
+    }
+    cpy #1
+    lda wptr+1
+    sbc #0
+    and #$0F
+    ora #>BIG
+    sta wptr+1
+    +TAIL .l
+    rts
+
+!zone w_write4k
+w_write4k                   ; 78
+.l  !for i, 8 {
+        sta (wptr),y
+        iny
+    }
+    cpy #1
+    lda wptr+1
+    sbc #0
+    and #$0F
+    ora #>BIG
+    sta wptr+1
+    +TAIL .l
+    rts
+
+; READ 256B sits here, in $8300-$83FF, for the Appletini 65816. That CPU's
+; cache (vtw_acc_island.sv) puts a word at {a[9:4] xor a[15:10], a[3:2]}.
+; Code in $8200-$82FF shares places with the page this loop reads
+; ($1000-$10FF), and each shared word then costs misses on every pass: the
+; row read 89.6 MHz there and 99.2 here, 6 December 2026. The other rows
+; share no place with their data, or too few to show (the 4 KB walks).
+!zone w_readhot
+w_readhot                   ; 48
+.l  !for i, 8 {
+        lda HOT,x
+        inx
+    }
+    +TAIL .l
+    rts
+!if w_readhot < $8300 { !error "READ 256B shares cache places with its data" }
+!if * > $8400 { !error "READ 256B shares cache places with its data" }
+
+!zone w_copy
+w_copy                      ; 88
+.l  !for i, 8 {
+        lda HOT,x
+        sta HOT+$100,x
+        inx
+    }
+    +TAIL .l
+    rts
+
+!zone w_rom
+w_rom                       ; 48
+.l  !for i, 8 {
+        lda $F800,x
+        inx
+    }
+    +TAIL .l
+    rts
+
+!zone w_video_t
+w_video_t                   ; 66: two blank cells at the end of the title bar
+.l  lda #$20
+    !for j, 2 {
+        !for i, 8 {
+            sta $0400 + 37 + (i & 1)
+        }
+    }
+    +TAIL .l
+    rts
+
+!zone w_video_s
+w_video_s                   ; 66
+    sta RAMWRTON
+.l  lda #C_TITLE*17
+    !for j, 2 {
+        !for i, 8 {
+            sta $2000 + 160 * 3 + 150 + i
+        }
+    }
+    +TAIL .l
+    sta RAMWRTOFF
+    rts
+
+!zone w_bus
+w_bus                       ; 128: 32 reads of the keyboard port
+.l  !for i, 32 {
+        lda KBD
+    }
+    +TAIL .l
+    rts
+
+!cpu 65816
+!zone w_copy16
+w_copy16                    ; 66, native mode
+.l  rep #$20
+    !for i, 4 {
+        lda HOT,x
+        sta HOT+$100,x
+        inx
+        inx
+    }
+    sep #$20
+    +TAIL .l
+    rts
+
+!zone w_mvn
+w_mvn                       ; 127, native mode: 16 bytes
+.l  rep #$30
+    !al
+    !rl
+    lda #15
+    ldx #HOT
+    ldy #HOT+$100
+    mvn 0, 0
+    !as
+    !rs
+    sep #$30
+    +TAIL .l
+    rts
+!cpu 6502
+
+; ================================================================ cycle tests
+; X = 1 and Y = 1 on entry. A body must leave them alone.
+
+!zone t_empty
+t_empty
+.l  +TAIL .l
+    rts
+
+!zone t_nop
+t_nop
+.l  !for i, 8 { nop }
+    +TAIL .l
+    rts
+
+!zone t_ldaimm
+t_ldaimm
+.l  !for i, 8 { lda #$55 }
+    +TAIL .l
+    rts
+
+!zone t_ldazp
+t_ldazp
+.l  !for i, 8 { lda zpt }
+    +TAIL .l
+    rts
+
+!zone t_ldaabs
+t_ldaabs
+.l  !for i, 8 { lda SCR+$10 }
+    +TAIL .l
+    rts
+
+!zone t_ldaabx
+t_ldaabx
+.l  !for i, 8 { lda SCR+$10,x }
+    +TAIL .l
+    rts
+
+!zone t_ldaabxp
+t_ldaabxp
+.l  !for i, 8 { lda SCR+$FF,x }
+    +TAIL .l
+    rts
+
+!zone t_ldaiy
+t_ldaiy
+.l  !for i, 8 { lda (ptra),y }
+    +TAIL .l
+    rts
+
+!zone t_ldaiyp
+t_ldaiyp
+.l  !for i, 8 { lda (ptrb),y }
+    +TAIL .l
+    rts
+
+!zone t_ldaix
+t_ldaix
+.l  !for i, 8 { lda (ptra-1,x) }
+    +TAIL .l
+    rts
+
+!zone t_staabs
+t_staabs
+.l  !for i, 8 { sta SCR+$20 }
+    +TAIL .l
+    rts
+
+!zone t_staabx
+t_staabx
+.l  !for i, 8 { sta SCR+$20,x }
+    +TAIL .l
+    rts
+
+!zone t_staiy
+t_staiy
+.l  !for i, 8 { sta (ptra),y }
+    +TAIL .l
+    rts
+
+!zone t_incabs
+t_incabs
+.l  !for i, 8 { inc SCR+$30 }
+    +TAIL .l
+    rts
+
+!zone t_incabx
+t_incabx
+.l  !for i, 8 { inc SCR+$30,x }
+    +TAIL .l
+    rts
+
+!zone t_aslabx
+t_aslabx
+.l  !for i, 8 { asl SCR+$30,x }
+    +TAIL .l
+    rts
+
+!zone t_phapla
+t_phapla
+.l  !for i, 8 {
+        pha
+        pla
+    }
+    +TAIL .l
+    rts
+
+!zone t_jsrrts
+t_jsrrts
+.l  !for i, 8 { jsr .sub }
+    +TAIL .l
+    rts
+.sub
+    rts
+
+!zone t_jmpabs
+t_jmpabs
+.l  !for i, 8 {
+        jmp +
++
+    }
+    +TAIL .l
+    rts
+
+!zone t_jmpind
+t_jmpind
+.l  jmp (.vec)
+.n  +TAIL .l
+    rts
+!align 1, 0
+.vec
+    !word .n
+
+!align 63, 0
+!zone t_bcctk
+t_bcctk
+.l  !for i, 8 {
+        clc
+        bcc +
++
+    }
+    +TAIL .l
+    rts
+
+!zone t_bcsnt
+t_bcsnt
+.l  !for i, 8 {
+        clc
+        bcs +
++
+    }
+    +TAIL .l
+    rts
+
+!zone t_adcdec
+t_adcdec
+.l  !for i, 8 {
+        sed
+        adc #$01
+        cld
+    }
+    +TAIL .l
+    rts
+
+; A taken branch whose target is on the next page.
+!align 255, 0
+!fill $FB, $EA
+!zone t_bccx
+t_bccx
+    clc
+    bcc .t
+    nop
+    nop
+.t  +TAIL t_bccx
+    rts
+!if <t_bccx != $FB { !error "t_bccx is not at the end of a page" }
+
+!cpu 65c02
+!zone t_ldaizp
+t_ldaizp
+.l  !for i, 8 { lda (ptra) }
+    +TAIL .l
+    rts
+
+!zone t_stzabs
+t_stzabs
+.l  !for i, 8 { stz SCR+$40 }
+    +TAIL .l
+    rts
+
+!zone t_phxplx
+t_phxplx
+.l  !for i, 8 {
+        phx
+        plx
+    }
+    +TAIL .l
+    rts
+
+!align 63, 0
+!zone t_bra
+t_bra
+.l  !for i, 8 {
+        bra +
++
+    }
+    +TAIL .l
+    rts
+
+!zone t_jmpiax
+t_jmpiax
+.l  jmp (.vec-1,x)
+.n  +TAIL .l
+    rts
+!align 1, 0
+.vec
+    !word .n
+
+!cpu 65816
+!zone t_ldalong
+t_ldalong
+.l  !for i, 8 { lda+3 HOT }
+    +TAIL .l
+    rts
+
+!zone t_ldaily
+t_ldaily
+.l  !for i, 8 { lda [ptrl],y }
+    +TAIL .l
+    rts
+
+!zone t_ldasr
+t_ldasr
+.l  !for i, 8 { lda 1,s }
+    +TAIL .l
+    rts
+
+!zone t_phbplb
+t_phbplb
+.l  !for i, 8 {
+        phb
+        plb
+    }
+    +TAIL .l
+    rts
+
+!zone t_xba
+t_xba
+.l  !for i, 8 { xba }
+    +TAIL .l
+    rts
+
+!zone t_jslrtl
+t_jslrtl
+.l  !for i, 8 { jsl .sub }
+    +TAIL .l
+    rts
+.sub
+    rtl
+
+!zone t_brl
+t_brl
+.l  !for i, 8 {
+        brl +
++
+    }
+    +TAIL .l
+    rts
+
+!zone t_mvn1
+t_mvn1                      ; copies zero page byte X onto itself
+.l  !for i, 4 {
+        lda #0
+        xba
+        lda #0
+        mvn 0, 0
+    }
+    +TAIL .l
+    rts
+
+!zone t_n16imm
+t_n16imm
+.l  !for i, 4 {
+        rep #$20
+        !al
+        lda #$1234
+        !as
+        sep #$20
+    }
+    +TAIL .l
+    rts
+
+!zone t_n16abs
+t_n16abs
+.l  !for i, 4 {
+        rep #$20
+        lda SCR+$10
+        sep #$20
+    }
+    +TAIL .l
+    rts
+
+!zone t_n16inc
+t_n16inc
+.l  !for i, 4 {
+        rep #$20
+        inc SCR+$50
+        sep #$20
+    }
+    +TAIL .l
+    rts
+
+!zone t_n16pha
+t_n16pha
+.l  !for i, 4 {
+        rep #$20
+        pha
+        pla
+        sep #$20
+    }
+    +TAIL .l
+    rts
+
+!zone t_nx16
+t_nx16
+.l  !for i, 4 {
+        rep #$10
+        lda SCR+$10,x
+        sep #$10
+    }
+    +TAIL .l
+    rts
+
+!zone t_ndp
+t_ndp                       ; direct page at $0001: one more cycle
+.l  !for i, 2 {
+        pea $0001
+        pld
+        lda zpt-1
+        pea $0000
+        pld
+    }
+    +TAIL .l
+    rts
+!cpu 6502
+
+; Code and data that came after the layout below was fixed live here, so
+; that they do not move the timing code.
+; ---------------------------------------------------------------- SHR
+; Can this machine show Super Hi-Res? A IIgs can. A //e can with a card:
+; look for the Appletini's slot 7 SmartPort ROM, or a VidHD ($Cn00 holds
+; 24 EA 4C, the bytes 4am's Total Replay tests) in any slot. ROM reads only. Carry set and shrok = 1 if so.
+; A card this misses starts in text; V still switches.
+!zone detect_shr
+detect_shr
+    lda machine
+    cmp #5
+    beq .gs
+    cmp #4
+    beq .none               ; //c: no slots
+    lda $C015               ; RDCXROM: bit 7 = internal ROM at $C100-$CFFF
+    pha
+    sta $C006               ; show the slot ROMs
+    ldx #6
+.fp
+    ldy sig_off,x
+    lda $C700,y
+    cmp sig_val,x
+    bne .vidhd
+    dex
+    bpl .fp
+    bmi .found
+.vidhd
+    lda #0
+    sta sptr
+    lda #$C7
+    sta sptr+1
+.slot
+    ldy #2
+.byte
+    lda (sptr),y
+    cmp vid_sig,y
+    bne .next
+    dey
+    bpl .byte
+    bmi .found
+.next
+    dec sptr+1
+    lda sptr+1
+    cmp #$C0
+    bne .slot
+    beq .end
+.found
+    lda #1
+    sta shrok
+.end
+    bit $CFFF               ; let go of any card's $C800 ROM
+    pla
+    bpl .done
+    sta $C007               ; internal ROM back as it was
+.done
+    lda shrok
+    cmp #1
+    rts
+.gs
+    lda #1
+    sta shrok
+    sec
+    rts
+.none
+    clc
+    rts
+sig_off !byte $01, $03, $05, $07, $0B, $0C, $FE
+sig_val !byte $20, $00, $03, $00, $23, $C7, $D7
+vid_sig !byte $24, $EA, $4C
+
+s_tblank    !text "                                        ", 0
+payload_end
+!if payload_end > BIG { !error "program runs into the data block" }
+}
