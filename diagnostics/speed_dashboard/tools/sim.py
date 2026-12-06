@@ -27,14 +27,23 @@ DEFAULT_ROM = ROOT.parents[2] / "appletini-one/docs/Apple2e_Enhanced.rom"
 
 class Machine(a2sim.Machine):
     """The //e model plus the TransWarp speed register at $C074 and,
-    with card set, the Appletini's slot 7 ROM fingerprint."""
+    with card set, the Appletini's slot 7 ROM fingerprint and its No-Slot
+    Clock. env is the speed of the whole machine against that clock."""
+
+    NSC_PATTERN = 0x5CA33AC55CA33AC5
 
     CARD_ROM = {0x01: 0x20, 0x03: 0x00, 0x05: 0x03, 0x07: 0x00,
                 0x0B: 0x23, 0x0C: 0xC7, 0xFE: 0xD7}
 
-    def __init__(self, rom, speed, c074=True, poll_wait=0, card=True):
+    def __init__(self, rom, speed, c074=True, poll_wait=0, card=True,
+                 env=1.0, clock=True):
         super().__init__(rom, speed=speed)
         self.card = card
+        self.env = env
+        self.clock = clock
+        self.nsc_state = "match"
+        self.nsc_count = 0
+        self.nsc_shift = 0
         self.full_speed = speed
         self.c074 = c074
         self.poll_wait = poll_wait      # CPU cycles a $C019 read is held
@@ -42,8 +51,48 @@ class Machine(a2sim.Machine):
     def __getitem__(self, address):
         if (self.card and (address & 0xFF00) == 0xC700
                 and not self.sw["intcxrom"]):
-            return self.CARD_ROM.get(address & 0xFF, 0xFF)
+            value = self.CARD_ROM.get(address & 0xFF, 0xFF)
+            return self.nsc(address, value) if self.clock else value
         return super().__getitem__(address)
+
+    def nsc_time(self):
+        """The clock registers, hundredths first; whole seconds only, as
+        the card gives them."""
+        fps = 1020484 / 17030 if a2sim.FRAME_CYCLES_1MHZ == 17030 else 1015657 / 20280
+        seconds = int(self.cycles / self.frame_cycles / fps / self.env) + 45296
+
+        def bcd(value):
+            return (value // 10) << 4 | value % 10
+
+        fields = (0, bcd(seconds % 60), bcd(seconds // 60 % 60),
+                  bcd(seconds // 3600 % 24), 1, 0x06, 0x12, 0x26)
+        return sum(field << (8 * index) for index, field in enumerate(fields))
+
+    def nsc(self, address, value):
+        """One read of the clock's ROM page, as hdl/apple/no_slot_clock.sv
+        in appletini-one: A2 low shifts A0 in, A2 high shifts data out."""
+        if address & 4:
+            if self.nsc_state == "transfer":
+                value = (value & 0xFE) | (self.nsc_shift & 1)
+                self.nsc_shift >>= 1
+                self.nsc_count += 1
+                if self.nsc_count == 64:
+                    self.nsc_state, self.nsc_count = "match", 0
+            else:
+                self.nsc_state, self.nsc_count = "match", 0
+        elif self.nsc_state == "match":
+            if (address & 1) == (self.NSC_PATTERN >> self.nsc_count) & 1:
+                self.nsc_count += 1
+                if self.nsc_count == 64:
+                    self.nsc_state, self.nsc_count = "transfer", 0
+                    self.nsc_shift = self.nsc_time()
+            else:
+                self.nsc_state, self.nsc_count = "idle", 0
+        elif self.nsc_state == "transfer":
+            self.nsc_count += 1
+            if self.nsc_count == 64:
+                self.nsc_state, self.nsc_count = "match", 0
+        return value
 
     def _io_read(self, address):
         if (address & 0xFF) == 0x19 and self.speed > 1:
@@ -59,9 +108,9 @@ class Machine(a2sim.Machine):
 
 
 def run(speed=1, seconds=14.0, text=False, keys="", rom=DEFAULT_ROM,
-        c074=True, pal=False, poll_wait=0, card=True):
+        c074=True, pal=False, poll_wait=0, card=True, env=1.0, clock=True):
     a2sim.FRAME_CYCLES_1MHZ = 20280 if pal else 17030
-    machine = Machine(rom, speed, c074, poll_wait, card)
+    machine = Machine(rom, speed, c074, poll_wait, card, env, clock)
     binary = (ROOT / "build" / BIN).read_bytes()
     machine.load(0x2000, binary)
     # ProDOS global page: a 128K //e, or a 64K machine for the text display
@@ -85,13 +134,18 @@ def main() -> int:
                         help="a stock 128K //e: no Super Hi-Res card")
     parser.add_argument("--poll-wait", type=int, default=0,
                         help="CPU cycles to hold each $C019 read above 1x")
+    parser.add_argument("--env", type=float, default=1.0,
+                        help="speed of the whole machine against the clock")
+    parser.add_argument("--no-clock", action="store_true",
+                        help="the card without its No-Slot Clock")
     parser.add_argument("--keys", default="")
     parser.add_argument("--rom", default=str(DEFAULT_ROM))
     parser.add_argument("--out", default=str(ROOT / "build/screen.png"))
     args = parser.parse_args()
     machine, quit_seen = run(args.speed, args.seconds, args.text, args.keys,
                              args.rom, not args.no_c074, args.pal,
-                             args.poll_wait, not args.no_card)
+                             args.poll_wait, not args.no_card, args.env,
+                             not args.no_clock)
     print(f"cycles {machine.cycles}, pc ${machine.mpu.pc:04X}, "
           f"quit {quit_seen}, NEWVIDEO ${machine.newvideo:02X}")
     if machine.newvideo & 0x80:

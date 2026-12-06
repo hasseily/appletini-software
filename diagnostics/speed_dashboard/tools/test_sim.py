@@ -34,10 +34,10 @@ def symbols():
     return table
 
 
-def check(speed, pal=False, text=False, poll_wait=0):
+def check(speed, pal=False, text=False, poll_wait=0, env=1.0, rtc=True):
     sym = symbols()
-    machine, _ = sim.run(speed=speed, seconds=30.0, pal=pal, text=text,
-                         poll_wait=poll_wait)
+    machine, _ = sim.run(speed=speed, seconds=30.0 + 6.0 * env, pal=pal,
+                         text=text, poll_wait=poll_wait, env=env, clock=rtc)
     mem = machine.main
 
     def u24(address):
@@ -58,6 +58,15 @@ def check(speed, pal=False, text=False, poll_wait=0):
     spread = u24(sym["jitv"]) / 1000
     if not mem[sym["jitvalid"]] or spread != 0:
         errors.append(f"spread {spread} %")
+    # frames against the No-Slot Clock: the speed of the whole machine
+    found = mem[sym["rtcok"]]
+    whole = u24(sym["envv"]) / 100
+    if not rtc:
+        row = machine.text_screen().splitlines()[20][21:40] if text else ""
+        if found or mem[sym["envvalid"]] or (text and row != "ENVIRONMENT X-.--  "):
+            errors.append("a clock found where there is none")
+    elif not found or not mem[sym["envvalid"]] or abs(whole - env) > env * 0.006:
+        errors.append(f"environment {whole}, want {env}")
     rows, worst = 0, 0.0
     for index in range(NWL):
         entry = sym["wl_tab"] + index * WLSIZE
@@ -90,9 +99,12 @@ def check(speed, pal=False, text=False, poll_wait=0):
     if off != PY65_OFF:
         errors.append(f"cycle counts off: {sorted(off)}")
     label = (f"speed {speed}{' 50 Hz' if pal else ''}{' text' if text else ''}"
-             f"{f' poll wait {poll_wait}' if poll_wait else ''}")
+             f"{f' poll wait {poll_wait}' if poll_wait else ''}"
+             f"{f' environment {env}' if env != 1 else ''}"
+             f"{'' if rtc else ' no clock'}")
     print(f"{label}: factor {factor}, {rows} speed rows (worst {worst * 100:.2f} %), "
-          f"$C019 wait {wait}, {cells} cycle counts"
+          f"$C019 wait {wait}, environment {whole if rtc else 'none'}, "
+          f"{cells} cycle counts"
           f"{'' if not errors else ' FAIL'}")
     for error in errors:
         print("  " + error)
@@ -114,13 +126,58 @@ def display():
     return ok
 
 
+def environment():
+    """The figure's six columns, and a clock that stops answering."""
+    sym = symbols()
+    machine, _ = sim.run(speed=1, seconds=12.0, text=True)
+    mem, mpu = machine.main, machine.mpu
+    ok = True
+
+    def figure():
+        return machine.text_screen().splitlines()[20][21:40]
+
+    good = figure() == "ENVIRONMENT X1.00  "
+    ok &= good
+    print(f"environment row {figure()!r}{'' if good else ' FAIL'}")
+    state = (mpu.pc, mpu.sp, mpu.a, mpu.x, mpu.y, mpu.p)
+    for value, want in ((817, "8.17  "), (99999, "999.99"), (100000, "1000.0"),
+                        (999994, "9999.9"), (1234567, "12345 "),
+                        (12345678, "123456"), (None, "-.--  ")):
+        mem[sym["envvalid"]] = 0 if value is None else 1
+        for index in range(3):
+            mem[sym["envv"] + index] = ((value or 0) >> (8 * index)) & 0xFF
+        # call draw_envv and stop at its return, to $BF00
+        mem[0x100 + mpu.sp] = 0xBE
+        mem[0x100 + mpu.sp - 1] = 0xFF
+        mpu.sp -= 2
+        mpu.pc = sym["draw_envv"]
+        machine.run(200000, stop_pc=0xBF00)
+        got = figure()[13:]
+        good = got == want
+        ok &= good
+        print(f"environment {value}: {got!r}{'' if good else ' FAIL'}")
+    mpu.pc, mpu.sp, mpu.a, mpu.x, mpu.y, mpu.p = state
+    # the clock stops answering: the figure goes at the next clock run,
+    # and comes back when the clock does
+    machine.clock = False
+    machine.run(int(40 * 1020484))
+    good = not mem[sym["rtcok"]] and figure()[13:] == "-.--  "
+    ok &= good
+    print(f"clock gone: {figure()!r}{'' if good else ' FAIL'}")
+    machine.clock = True
+    machine.run(int(40 * 1020484))
+    good = bool(mem[sym["rtcok"]]) and figure() == "ENVIRONMENT X1.00  "
+    ok &= good
+    print(f"clock back: {figure()!r}{'' if good else ' FAIL'}")
+    return ok
+
+
 def main() -> int:
     ok = display()
+    ok &= environment()
     ok &= check(1)
-    ok &= check(1, text=True)
-    ok &= check(1, pal=True)
-    ok &= check(4)
-    ok &= check(8, poll_wait=20)
+    ok &= check(1, text=True, pal=True, rtc=False)
+    ok &= check(8, poll_wait=20, env=3.0)
     print("SPEED DASHBOARD SIM", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

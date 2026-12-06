@@ -4,6 +4,9 @@
 takes the number of cycles the data sheet gives. It runs on a 6502, 65C02
 or 65816, with or without an accelerator, and needs no timer card.
 
+This is version 1.01. The title bar shows the version at the right; it is
+`s_version` in `speedo.a65`.
+
 ![Dashboard](docs/dashboard.png)
 ![Cycle counts](docs/cycles.png)
 
@@ -15,7 +18,7 @@ the three red rows.
 
 Boot `build/SPEEDO.po` (140 KB ProDOS disk), or copy `SPEEDO.SYSTEM` to any
 ProDOS volume and start it. It measures in a loop; one pass takes about 20
-seconds at any CPU speed.
+seconds at any CPU speed, and about 5 more where it finds a clock.
 
 | Key | Action |
 | --- | --- |
@@ -82,6 +85,16 @@ beyond its four CPU cycles, in microseconds. A stock machine shows about
 0. An accelerator that makes the read wait for the 1 MHz bus shows that
 wait. The speed rows do not include it (see below).
 
+**`ENVIRONMENT`.** Needs a No-Slot Clock; without one it reads `X-.--`. Every
+other figure is timed by the frame signal, so a machine that runs all of
+itself fast, such as an emulator at full speed, still reads 1 MHz. The
+clock does not speed up. The program counts the frames in four seconds of
+the clock and divides by the frame rate: X1.00 is real time, X3.00 is a
+machine that runs three times too fast. The figure has six columns: two
+decimals up to 999.99, one up to 9999.9, none above. A count that fails
+keeps the last figure. If the clock stops answering the figure goes back
+to `X-.--`, and each pass looks for the clock again.
+
 **Cycle check.** The second screen lists up to 42 instructions with the
 cycle count the data sheet gives for the CPU found (`WANT`) and the count
 measured (`GOT`). A count within 0.12 of the data sheet is green; any other
@@ -129,6 +142,18 @@ Limits:
 - Spread cannot show less than one pass of its loop: 0.09 % of a frame at
   1 MHz, and less at higher speeds, down to one bus cycle (0.006 %) where
   each `$C019` read waits for the 1 MHz bus. A gap of one pass reads 0.000.
+- `ENVIRONMENT` is good to about 1 %. The first tick of the clock must
+  come within 262,144 frames, so the program can follow a machine up to
+  about 4,000 times real time. A clock that still gives a valid time but
+  never ticks holds the program for that long. The program looks for the clock under
+  each slot ROM and under the internal ROM at `$C300`; it does not read a
+  Thunderclock, the IIgs clock or the ProDOS clock, which has no seconds.
+  The Appletini passes its clock to the Apple about once a second, and a
+  little late each time, so the figure can read 1.01 there.
+- Above about 450 MHz the first wait for a frame can time out. The program
+  then doubles its time-out, so one row or one pass may fail before the
+  figures settle. This is untested above 8x: the simulator is too slow.
+  Figures of 1000 or more lose decimals to stay in six columns.
 - With no steady frame signal (a stock II or II+) the program says so and
   waits.
 - An accelerator's cache places code and data by address. Where a loop's
@@ -163,9 +188,11 @@ sh tools/rtl_test.sh 65c02 0             # 65C02 core in TURBO mode
 ```
 
 `test_sim.py` first checks the display choice: Super Hi-Res with the
-Appletini ROM in slot 7, text without it. It then runs a full pass at 1x
-(Super Hi-Res, text, 50 Hz), at 4x,
-and at 8x with every `$C019` read held for 20 CPU cycles. Every speed row
+Appletini ROM in slot 7, text without it. It then checks `ENVIRONMENT`:
+the figure's formats, and a clock that stops answering and comes back.
+Last it runs three full passes: 1x in Super Hi-Res; 1x in text at 50 Hz
+with no clock; and 8x with every `$C019` read held for 20 CPU cycles and
+the frames at three times the clock. Every speed row
 must read the model's speed within 0.5 %, held read or not. py65 is one
 cycle off the 65C02 data sheet for `BRA`, `ASL abs,X` and decimal `ADC`;
 the test expects those three rows to differ and no others.

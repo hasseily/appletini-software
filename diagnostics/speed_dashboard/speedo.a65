@@ -118,6 +118,7 @@ SCR         = $0C00         ; two pages of scratch for the cycle tests
 VARS        = $0E00         ; results
 HOT         = $1000         ; 1 KB of data that stays in any cache
 BIG         = $9000         ; 4 KB block, $9000-$9FFF
+EXTRA       = $A000         ; clock code, above the data block
 PAYLOAD     = $6000
 MEASURE_AT  = $6380         ; measure loop
 TESTS_AT    = $8200         ; workloads and cycle tests
@@ -239,6 +240,17 @@ P_CYCLES    = 53
     inc p1+1
     dex
     bne -
+    ldy #0                  ; the clock code goes above the data block
+-   lda extra_src,y
+    sta EXTRA,y
+    lda extra_src+$100,y
+    sta EXTRA+$100,y
+    lda extra_src+$200,y
+    sta EXTRA+$200,y
+    lda extra_src+$300,y
+    sta EXTRA+$300,y
+    iny
+    bne -
     jmp main
 
 payload_src
@@ -262,6 +274,7 @@ main
     jsr detect_machine
     jsr init_data
     jsr init_slots
+    jsr rtc_find
     lda #0
     sta gfx
     lda machine
@@ -295,6 +308,7 @@ main
     jsr keys
     jsr do_jitter
     jsr keys
+    jsr rtc_run
     lda restart
     bne .pass
     jsr do_workloads
@@ -563,8 +577,11 @@ cy_ptr
 +   rts
 
 ; ================================================================ timing
-; Wait for $C019 bit 7 to go from 0 to 1. Carry set on time-out.
-; Keeps X and Y.
+; Wait for $C019 bit 7 to go from 0 to 1. Carry set on time-out, or when
+; a key waits. Keeps X and Y.
+; The time-out counts loop passes, so a faster CPU needs a higher limit.
+; tmolim starts at 8 (6 seconds at 1 MHz) and doubles on each time-out, up
+; to 128: a CPU too fast for the limit fails once and then runs.
 !zone wait_rise
 wait_rise
     lda #0
@@ -577,21 +594,30 @@ wait_rise
     bne .lo
     inc tmo+1
     bne .lo
+    bit KBD
+    bmi .tmo
     inc tmo+2
     lda tmo+2
-    cmp #8
+    cmp tmolim
     bcc .lo
-    rts                     ; carry set
+    bcs .tmo
 .hi lda VBL
     bmi .ok
     inc tmo
     bne .hi
     inc tmo+1
     bne .hi
+    bit KBD
+    bmi .tmo
     inc tmo+2
     lda tmo+2
-    cmp #8
+    cmp tmolim
     bcc .hi
+.tmo
+    bit tmolim
+    bmi +
+    asl tmolim
++   sec
     rts
 .ok lda #$80
     sta prev
@@ -693,7 +719,7 @@ vbl_probe
     bne +
     inc tmo+2
     lda tmo+2
-    cmp #8
+    cmp tmolim
     bcs .pto
 +   lda VBL
     bmi -
@@ -711,7 +737,7 @@ vbl_probe
     bne +
     inc tmo+2
     lda tmo+2
-    cmp #8
+    cmp tmolim
     bcs .pto
 +   lda VBL
     bpl -
@@ -851,7 +877,17 @@ calibrate
 .again
     lda #1
     jsr measure_w
+    bcc .got
+    lda rhi                 ; more chunks than the count holds, on a very
+    cmp #$10                ; fast CPU: 16 times the passes in each
     bcs .out
+    ldx #4
+-   asl rlo
+    rol rhi
+    dex
+    bne -
+    beq .again
+.got
     ; stop when chunks < 2 * tgt on the first pass with R = 1
     lda rhi
     bne .scale
@@ -885,9 +921,13 @@ calibrate
     jsr acc_div
     lda acc+2
     ora acc+3
-    beq +
-    lda #$FF
+    bne .cap
+    lda acc+1
+    bpl +
+.cap
+    lda #$FF                ; measure2 doubles R: keep it under $8000
     sta acc
+    lda #$7F
     sta acc+1
 +   lda acc
     ora acc+1
@@ -2378,8 +2418,8 @@ draw_all
     jmp draw_cyview
 +   +COLOR C_WHITE, C_TITLE
     +PRINT 0, 0, s_tblank
-    ; 34 characters in 40 columns: three clear on each side
-    +PRINT 3, 0, s_title
+    +PRINT 0, 0, s_title
+    +PRINT 36, 0, s_version
     jsr titlebar
     +COLOR C_WHITE, C_BG
     jsr draw_info
@@ -2403,6 +2443,7 @@ draw_all
     cmp #NWL
     bne -
     jsr draw_poll
+    jsr draw_env
     jmp draw_cysum
 
 ; How long the machine holds a $C019 read, from the headline run.
@@ -2414,7 +2455,7 @@ draw_poll
     beq -
     +COLOR C_WHITE, C_BG
     +PRINT 0, 20, s_poll
-    ldx #32
+    ldx #10
     ldy #20
     jsr gotoxy
     ldx #2
@@ -2540,9 +2581,8 @@ draw_head
     ; bigflag is set
     lda #$80
     sta bigflag
-    lda #2
     ldx #6
-    jsr fmt
+    jsr fmt6
     lda #0
     sta bigflag
     +COLOR C_WHITE, C_BG
@@ -2558,9 +2598,8 @@ draw_head
     sta num,x
     dex
     bpl -
-    lda #2
     ldx #0
-    jsr fmt
+    jsr fmt6
     lda #<s_2sp
     ldy #>s_2sp
     jsr puts
@@ -2863,9 +2902,8 @@ draw_wl
     sta num+1
     lda wl_val+2,x
     sta num+2
-    lda #2
     ldx #6
-    jsr fmt
+    jsr fmt6
     ldx idx
     jsr wl_ptr
     ldy #5
@@ -3058,6 +3096,7 @@ bigflag !byte 0
 
 ; ================================================================ text
 s_title     !text "APPLE //E //C IIGS SPEED DASHBOARD", 0
+s_version   !text "1.01", 0     ; four characters, at the right of the title
 s_cytitle   !text " CYCLE COUNTS (NOP = 2)                 ", 0
 s_cpu       !text "CPU", 0
 s_rom       !text "ROM", 0
@@ -3554,23 +3593,23 @@ w_rom                       ; 48
     rts
 
 !zone w_video_t
-w_video_t                   ; 66: two blank cells at the end of the title bar
+w_video_t                   ; 66: the two blank cells between the title and the version
 .l  lda #$20
     !for j, 2 {
         !for i, 8 {
-            sta $0400 + 37 + (i & 1)
+            sta $0400 + 34 + (i & 1)
         }
     }
     +TAIL .l
     rts
 
 !zone w_video_s
-w_video_s                   ; 66
+w_video_s                   ; 66: the same two cells, one line of them
     sta RAMWRTON
 .l  lda #C_TITLE*17
     !for j, 2 {
         !for i, 8 {
-            sta $2000 + 160 * 3 + 150 + i
+            sta $2000 + 160 * 3 + 136 + i
         }
     }
     +TAIL .l
@@ -4094,4 +4133,395 @@ bigfont
     !binary "assets/bigdigits.bin"
 payload_end
 !if payload_end > BIG { !error "program runs into the data block" }
+}
+
+; ================================================================ clock
+; Speed of the whole machine against a real-time clock. Every other figure
+; is timed by the frame signal, so a machine that runs all of itself fast
+; (an emulator at full speed) still reads 1 MHz. A No-Slot Clock does not
+; speed up: count the frames in RTC_SECS of its seconds and compare with
+; the 60 or 50 Hz rate.
+extra_src
+!pseudopc EXTRA {
+!zone rtc
+RTC_SECS    = 4
+
+; Look for a No-Slot Clock (DS1216) under each slot ROM, then under the
+; internal ROM at $C300. Two reads must both give a date. Sets rtcok.
+rtc_find
+    ldx #7
+.try
+    stx rtcidx
+    jsr nsc_read
+    jsr nsc_valid
+    bcs .next
+    lda nscbuf+5
+    sta t2
+    lda nscbuf+6
+    sta t3
+    jsr nsc_read
+    jsr nsc_valid
+    bcs .next
+    lda nscbuf+5
+    cmp t2
+    bne .next
+    lda nscbuf+6
+    cmp t3
+    bne .next
+    lda #1
+    sta rtcok
+    rts
+.next
+    ldx rtcidx
+    dex
+    bpl .try
+    rts
+
+; Read the eight clock registers into nscbuf; A = seconds in BCD.
+; The clock sees every access to its ROM, so between the first read and
+; the last this code reads nothing else there. A2 low shifts A0 in, A2
+; high shifts a data bit out on D0.
+nsc_read
+    ldx rtcidx
+    lda rtcpage,x
+    sta .r0+2
+    sta .a0+2
+    sta .a1+2
+    sta .rd+2
+    lda machine
+    cmp #4
+    beq .go                 ; //c: the ROM is always there
+    lda $C015               ; RDCXROM
+    sta rtccx
+    sta $C006               ; slot ROMs
+    ldx rtcidx
+    bne .go
+    sta $C007               ; entry 0: the internal ROM
+.go
+.r0 lda $C704               ; start the match again
+    ldx #0
+.pb lda nscpat,x
+    sta t0
+    ldy #8
+.bit
+    lsr t0
+    bcc .a0
+.a1 lda $C701
+    bcs .nx
+.a0 lda $C700
+.nx dey
+    bne .bit
+    inx
+    cpx #8
+    bne .pb
+    ldx #0
+.rb ldy #8
+.rd lda $C704
+    lsr
+    ror nscbuf,x
+    dey
+    bne .rd
+    inx
+    cpx #8
+    bne .rb
+    bit $CFFF               ; let go of any card's $C800 ROM
+    lda machine
+    cmp #4
+    beq .out
+    sta $C006
+    bit rtccx
+    bpl .out
+    sta $C007               ; internal ROM back as it was
+.out
+    lda nscbuf+1
+    and #$7F
+    rts
+
+; Carry clear if nscbuf holds a time and a date.
+nsc_valid
+    lda nscbuf+1
+    and #$7F
+    ldx #$59
+    jsr .bcd
+    bcs .r
+    lda nscbuf+2
+    and #$7F
+    ldx #$59
+    jsr .bcd
+    bcs .r
+    lda nscbuf+4
+    and #$20
+    bne .bad                ; the oscillator is off
+    lda nscbuf+5
+    and #$3F
+    beq .bad
+    ldx #$31
+    jsr .bcd
+    bcs .r
+    lda nscbuf+6
+    and #$1F
+    beq .bad
+    ldx #$12
+.bcd                        ; carry set if A is not BCD or is over X
+    stx t1
+    pha
+    and #$0F
+    cmp #$0A
+    pla
+    bcs .r
+    cmp t1
+    beq .ok
+    bcs .r
+.ok clc
+.r  rts
+.bad
+    sec
+    rts
+
+; Count the frames in RTC_SECS clock seconds. Start at a tick. Every tick
+; must be the next second: a clock that skips one sends the count back to
+; the start, three times at most. A run that fails keeps the last figure,
+; and so does a key. A clock that no longer answers shows no figure; each
+; pass looks for it again.
+rtc_run
+    lda rtcok
+    bne +
+    jsr rtc_find
+    lda rtcok
+    beq .gone
++   lda #<s_clock
+    ldy #>s_clock
+    jsr status
+    lda #3
+    sta rtctry
+.sync
+    jsr .frame
+    sta rtcs
+    jsr .zero
+.wait
+    jsr .frame
+    cmp rtcs
+    bne .start
+    inc rtcn
+    bne .wait
+    inc rtcn+1
+    bne .wait
+    inc rtcn+2
+    lda rtcn+2
+    cmp #4
+    bcc .wait
+.gone                       ; 262144 frames and no tick, or no clock
+    lda #0
+    sta rtcok
+    sta envvalid
+    jmp draw_envv
+.retry
+    dec rtctry
+    beq .keep
+    jmp .sync
+.zero
+    lda #0
+    sta rtcn
+    sta rtcn+1
+    sta rtcn+2
+.keep
+    rts
+.start
+    sta rtcs
+    jsr .zero
+    lda #RTC_SECS
+    sta rtce
+.count
+    jsr .frame
+    inc rtcn
+    bne +
+    inc rtcn+1
+    bne +
+    inc rtcn+2
+    beq .keep               ; 2^24 frames: too fast to count
++   cmp rtcs
+    beq .count
+    sta t2                  ; a tick: the second after the last?
+    sed
+    clc
+    lda rtcs
+    adc #1
+    cld
+    cmp #$60
+    bcc +
+    lda #0
++   cmp t2
+    bne .retry
+    sta rtcs
+    dec rtce
+    bne .count
+    ldx #2
+-   lda rtcn,x
+    sta acc,x
+    lda #0
+    sta acc+3,x
+    dex
+    bpl -
+    lda #<10000
+    ldy #>10000
+    jsr acc_mul16
+    ldx std
+    lda envdv_lo,x
+    sta dv
+    lda envdv_hi,x
+    sta dv+1
+    lda #0
+    sta dv+2
+    jsr acc_divr
+    ldx #2
+-   lda acc,x
+    sta envv,x
+    dex
+    bpl -
+    lda #1
+    sta envvalid
+    jmp draw_envv
+
+; Wait for the next frame, then read the seconds into A. A key, or no
+; frame signal, leaves rtc_run. So does a read that is not a time: the
+; clock is gone.
+.frame
+    jsr wait_rise
+    bcs .leave
+    lda KBD
+    bpl +
+    jsr keys
+.leave
+    pla
+    pla
+    rts
++   jsr nsc_read
+    jsr nsc_valid
+    bcc +
+    pla
+    pla
+    jmp .gone
++   lda nscbuf+1
+    and #$7F
+    rts
+
+; Print num, which has two decimals, in six characters at most and X at
+; least: 999.99, then 9999.9, then whole numbers.
+fmt6
+    stx fmtw
+    ldx #6
+    jsr draw_ge
+    lda #2
+    bcc +
+    jsr div10
+    ldx #6
+    jsr draw_ge
+    lda #1
+    bcc +
+    jsr div10
+    lda #0
++   ldx fmtw
+    jmp fmt
+
+; Frames against the clock, on the $C019 WAIT row: the label, then the
+; figure.
+draw_env
+    lda view
+    beq +
+    rts
++   +COLOR C_WHITE, C_BG
+    +PRINT 21, 20, s_env
+; The figure alone, in six columns: 0.00 to 999.99, then 1000.0 to 9999.9,
+; then whole numbers. X-.-- where there is none.
+draw_envv
+    lda view
+    beq +
+    rts
++   +COLOR C_WHITE, C_BG
+    ldx #34
+    ldy #20
+    jsr gotoxy
+    lda envvalid
+    bne +
+    lda #<s_envnone
+    ldy #>s_envnone
+    jmp puts
++   ldx #2
+-   lda envv,x
+    sta num,x
+    dex
+    bpl -
+    lda #0
+    sta envpad
+    ldx #6
+    jsr .ge
+    bcs .big                ; 1000.00 or more
+    ldx #3
+    jsr .ge
+    bcs .two                ; 100.00 or more: six characters
+    inc envpad
+    ldx #0
+    jsr .ge
+    bcs .two                ; 10.00 or more: five
+    inc envpad
+.two
+    lda #2
+    bne .put
+.big
+    jsr div10
+    ldx #6
+    jsr .ge
+    lda #1
+    bcc .put                ; under 10000.0: one decimal
+    jsr div10
+    ldx #6
+    jsr .ge
+    lda #0
+    bcs .put                ; 100000 or more: six digits
+    inc envpad
+.put
+    ldx #0
+    jsr fmt
+    ldx envpad
+    beq +
+-   lda #' '
+    jsr putc
+    dex
+    bne -
++   rts
+draw_ge
+.ge                         ; carry set if num >= envthr entry X
+    lda num
+    cmp envthr,x
+    lda num+1
+    sbc envthr+1,x
+    lda num+2
+    sbc envthr+2,x
+    rts
+
+envthr      !byte <1000, >1000, 0
+            !byte <10000, >10000, 0
+            !byte $A0, $86, $01     ; 100000
+rtcpage     !byte $C3, $C1, $C2, $C3, $C4, $C5, $C6, $C7
+nscpat      !byte $C5, $3A, $A3, $5C, $C5, $3A, $A3, $5C
+envdv_lo    !byte <(RTC_SECS * 5992), <(RTC_SECS * 5008)
+envdv_hi    !byte >(RTC_SECS * 5992), >(RTC_SECS * 5008)
+s_clock     !text "CLOCK     ", 0
+s_env       !text "ENVIRONMENT X", 0
+s_envnone   !text "-.--  ", 0
+rtcok       !byte 0         ; 1 = a clock answers
+rtcidx      !byte 0         ; entry of rtcpage
+rtccx       !byte 0
+rtctry      !byte 0
+rtcs        !byte 0         ; second of the last tick
+rtce        !byte 0         ; ticks to go
+rtcn        !fill 3, 0      ; frames counted
+envpad      !byte 0
+fmtw        !byte 0
+tmolim      !byte 8         ; wait_rise time-out, in 65536 loop passes
+envv        !fill 3, 0      ; frames against the clock, * 100
+envvalid    !byte 0
+nscbuf      !fill 8, 0
+extra_end
+!if extra_end > EXTRA + $400 { !error "the loader copies four pages of clock code" }
 }
