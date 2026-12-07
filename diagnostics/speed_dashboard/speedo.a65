@@ -162,6 +162,7 @@ m1          = VARS+$1A5     ; 2 bytes, half chunks of the run at R
 r1          = VARS+$1A7     ; 2 bytes, that R
 pollv       = VARS+$1A9     ; 3 bytes, wait of a $C019 read, us * 100
 pollvalid   = VARS+$1AC
+machname    = VARS+$1AF     ; index of the ROM name on the top line
 m2          = VARS+$1AD     ; 2 bytes, half chunks of the run at 2R
 
 ; colours (SHR palette 0)
@@ -361,35 +362,6 @@ detect_cpu
     !byte $FB               ; back to emulation mode
     inc cpu
 .done
-    rts
-
-; ---------------------------------------------------------------- machine
-; 0 II, 1 II+, 2 //e, 3 //e enhanced, 4 //c, 5 IIgs
-!zone detect_machine
-detect_machine
-    ldx #0
-    lda $FBB3
-    cmp #$38
-    beq .set
-    inx
-    cmp #$EA
-    beq .set
-    inx
-    lda $FBC0
-    cmp #$EA
-    beq .set
-    ldx #4
-    cmp #$00
-    beq .set
-    ldx #3
-    cmp #$E0
-    bne .set
-    sec
-    jsr $FE1F               ; an RTS on a //e; clears carry on a IIgs
-    bcs .set
-    ldx #5
-.set
-    stx machine
     rts
 
 ; ---------------------------------------------------------------- /RAM
@@ -2497,7 +2469,7 @@ draw_info
     ldx #15
     ldy #1
     jsr gotoxy
-    lda machine
+    lda machname
     asl
     asl
     asl
@@ -3096,7 +3068,7 @@ bigflag !byte 0
 
 ; ================================================================ text
 s_title     !text "APPLE //E //C IIGS SPEED DASHBOARD", 0
-s_version   !text "1.01", 0     ; four characters, at the right of the title
+s_version   !text "1.02", 0     ; four characters, at the right of the title
 s_cytitle   !text " CYCLE COUNTS (NOP = 2)                 ", 0
 s_cpu       !text "CPU", 0
 s_rom       !text "ROM", 0
@@ -3109,6 +3081,13 @@ s_machs     !text "II     ", 0
             !text "//E ENH", 0
             !text "//C    ", 0
             !text "IIGS   ", 0
+            !text "II J+  ", 0
+            !text "UNKNOWN", 0
+            !text "PRAV 82", 0
+            !text "PRAV 8M", 0
+            !text "PRAV 8A", 0
+            !text "BASE64A", 0
+            !text "TK3000 ", 0
 s_stds      !text "60 HZ  ", 0
             !text "50 HZ  ", 0
 s_lockon    !text "1MHZ ON", 0
@@ -4522,6 +4501,85 @@ tmolim      !byte 8         ; wait_rise time-out, in 65536 loop passes
 envv        !fill 3, 0      ; frames against the clock, * 100
 envvalid    !byte 0
 nscbuf      !fill 8, 0
+; ---------------------------------------------------------------- machine
+; machine: 0 II, 1 II+, 2 //e, 3 //e enhanced, 4 //c, 5 IIgs.
+; machname indexes s_machs: the same, or a variant or clone that runs as
+; one of those. The bytes are those of the ROMs AppleWin carries.
+;   6 J-Plus        $FBB3 = $C9             runs as a II+
+;   7 unknown       $FBB3 = anything else   runs as a II+
+;   8 Pravetz 82    II+ with $FB09 = $F0    (title in Cyrillic)
+;   9 Pravetz 8M    $FBB3 = $D0             runs as a II+
+;  10 Pravetz 8A    //e with $FB09 = $A0
+;  11 Base 64A      $FBB3 = $2C             runs as a II+
+;  12 TK3000 //e    //e enhanced with "TK" at $FF0A
+; Here, not with the rest of the start-up code: the space before the
+; measure loop is full.
+!zone detect_machine
+detect_machine
+    ldx #0
+    ldy #0
+    lda $FBB3
+    cmp #$38
+    beq .name
+    inx
+    ldy #6
+    cmp #$C9
+    beq .name
+    ldy #9
+    cmp #$D0
+    beq .name
+    ldy #11
+    cmp #$2C
+    beq .name
+    cmp #$EA
+    bne +
+    ldy #1
+    lda $FB09
+    cmp #$F0
+    bne .name
+    ldy #8
+    bne .name
++   ldy #7
+    cmp #$06
+    bne .name
+    inx                     ; 2
+    lda $FBC0
+    cmp #$EA
+    bne +
+    ldy #2
+    lda $FB09
+    cmp #$A0
+    bne .name
+    ldy #10
+    bne .name
++   ldx #4
+    ldy #4
+    cmp #$00
+    beq .name
+    dex                     ; 3
+    dey
+    cmp #$E0
+    bne .name
+    sec
+    jsr $FE1F               ; an RTS on a //e; clears carry on a IIgs
+    bcs +
+    ldx #5
+    ldy #5
+    bne .name
++   ldx #3
+    ldy #3
+    lda $FF0A
+    cmp #$D4                ; "T"
+    bne .name
+    lda $FF0B
+    cmp #$CB                ; "K"
+    bne .name
+    ldy #12
+.name
+    stx machine
+    sty machname
+    rts
+
 extra_end
 !if extra_end > EXTRA + $400 { !error "the loader copies four pages of clock code" }
 }

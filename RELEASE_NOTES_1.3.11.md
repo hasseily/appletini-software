@@ -4,7 +4,7 @@ This is the software for Appletini firmware **F1.3.11**.
 
 ## Changes
 
-- **SPEEDO 1.01** is a new speed dashboard for the Apple //e, the //c and the
+- **SPEEDO 1.02** is a new speed dashboard for the Apple //e, the //c and the
   IIgs. It measures how fast the CPU runs and whether each instruction takes
   the number of cycles the data sheet gives. It runs on a 6502, 65C02 or
   65816, with or without an accelerator, and needs no timer card and no
@@ -52,8 +52,11 @@ Every speed row reads the model's speed within 0.5 %.
 
 An earlier build was run on a card with a firmware 1.4.0 development build:
 every workload row agreed with the speed set on the card. Version 1.01 was
-run in AppleWin with Appletini support. This note records no board test of
+run in AppleWin with Appletini support. Version 1.02 names the ROM of an
+Apple II J-Plus, a Pravetz 82, 8M or 8A, a Base 64A and a TK3000 //e, from
+the ROM bytes AppleWin carries; it ran in the simulator only. This note records no board test of
 the final file, and none with firmware F1.3.11.
 
 SPEEDO 1.01 replaced the first SPEEDO.po of this release on 2026-12-06,
-and the release tag moved to its source.
+and 1.02 replaced that on 2026-12-07. The release tag moved to the source
+of 1.02.

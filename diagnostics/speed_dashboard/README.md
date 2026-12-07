@@ -4,7 +4,7 @@
 takes the number of cycles the data sheet gives. It runs on a 6502, 65C02
 or 65816, with or without an accelerator, and needs no timer card.
 
-This is version 1.01. The title bar shows the version at the right; it is
+This is version 1.02. The title bar shows the version at the right; it is
 `s_version` in `speedo.a65`.
 
 ![Dashboard](docs/dashboard.png)
@@ -40,7 +40,28 @@ of the ProDOS device list at start; `/RAM` stays out until the next boot.
 ## What it shows
 
 **Top line.** CPU type, the machine the ROM names (an accelerated machine
-always shows the Enhanced //e ROM), and the frame rate.
+always shows the Enhanced //e ROM), and the frame rate. The table gives the
+ROM bytes behind each name. They are the bytes of the ROMs AppleWin
+carries; no clone has run the program.
+
+| Name | ROM bytes | Runs as |
+| --- | --- | --- |
+| `II` | `$FBB3` = `$38` | II |
+| `II+` | `$FBB3` = `$EA` | II+ |
+| `II J+` | `$FBB3` = `$C9` | II+ |
+| `PRAV 82` | `$FBB3` = `$EA`, `$FB09` = `$F0` | II+ |
+| `PRAV 8M` | `$FBB3` = `$D0` | II+ |
+| `BASE64A` | `$FBB3` = `$2C` | II+ |
+| `//E` | `$FBB3` = `$06`, `$FBC0` = `$EA` | //e |
+| `PRAV 8A` | the same, `$FB09` = `$A0` | //e |
+| `//E ENH` | `$FBB3` = `$06`, `$FBC0` = `$E0` | //e enhanced |
+| `TK3000` | the same, `TK` at `$FF0A` | //e enhanced |
+| `//C` | `$FBB3` = `$06`, `$FBC0` = `$00` | //c |
+| `IIGS` | //e enhanced bytes, and `$FE1F` clears carry | IIgs |
+| `UNKNOWN` | any other `$FBB3` | II+ |
+
+A machine that runs as a II or II+ gets text only: the program takes it
+to have no auxiliary memory.
 
 **`1MHZ ON`.** Shown at the right of the top line after L writes 1 to the
 TransWarp speed register at `$C074`. If the big figure then stays above
