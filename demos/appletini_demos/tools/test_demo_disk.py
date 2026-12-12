@@ -452,8 +452,15 @@ def assembled_launcher_checks(binary: Path, symbol_list: Path) -> None:
             elif not 0xC000 <= address <= 0xCFFF:
                 self.data[address] = value
 
-    for found in (True, False):
+    for found, model, index, banner in (
+        (True, 0x10, 2, "Appletini ONE detected"),
+        (True, 0x11, 3, "Appletini ONE+ detected"),
+        (True, 0, 1, "Appletini detected"),
+        (True, 0xFF, 1, "Appletini detected"),
+        (False, 0x11, 0, "No Appletini found - demos need one"),
+    ):
         memory = LauncherMemory(found)
+        memory.data[0xC7B8] = model
         mpu = MPU(memory=memory, pc=symbols["start"])
         mpu.stPushWord(return_pc - 1)
 
@@ -465,12 +472,21 @@ def assembled_launcher_checks(binary: Path, symbol_list: Path) -> None:
             raise TestFailure(f"launcher did not reach ${address:04X}")
 
         run_to(symbols["main_loop"])
-        require(memory.data[symbols["detected"]] == int(found),
+        require(memory.data[symbols["detected"]] == index,
                 "launcher detection result is wrong")
         require(not memory.slot_rom and not memory.text,
                 "launcher must restore INTCXROM and draw its HGR menu")
         screen = bytes(memory.data[0x2000:0x4000])
         require(any(screen), "launcher did not draw the menu")
+        for col, char in enumerate(banner, 2):
+            glyph = symbols["font7x8"] + (ord(char) - 32) * 8
+            expected = memory.data[glyph:glyph + 8]
+            if char == "+":
+                require(any(expected), "ONE+ needs a visible plus glyph")
+            # HGR text band 4 starts at $2200 with a $400 scanline stride.
+            actual = memory.data[0x2200 + col:0x4200 + col:0x400]
+            require(actual == expected, f"wrong banner {banner!r} at column {col}")
+        print(f"PASS HGR banner: {banner} (model byte ${model:02X})")
 
         # The old border accent touched $C034 after 256 * 24 = 6144 polls.
         target_reads = memory.keyboard_reads + 7000

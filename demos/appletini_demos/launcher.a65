@@ -190,20 +190,14 @@ draw_screen:
     dey
     bpl -
     ; detection banner
+    ldx detected
+    lda banner_lo,x
+    sta STRPTR
+    lda banner_hi,x
+    sta STRPTR + 1
     ldx #STAT_BAND
     ldy #2
-    lda detected
-    beq +
-    lda #<msg_found
-    sta STRPTR
-    lda #>msg_found
-    sta STRPTR + 1
-    bne ++
-+   lda #<msg_missing
-    sta STRPTR
-    lda #>msg_missing
-    sta STRPTR + 1
-++  jsr print_at
+    jsr print_at
     ; the menu items
     ldx #0
 -   txa
@@ -445,16 +439,25 @@ detect_appletini:
     bne det_no
     dex
     bpl -
-    pla
-    bpl +
-    sta SETINTCXROM        ; put internal ROM back the way it was
-+   lda #1
-    rts
+    ; $C7B8 is zero on older firmware. Never infer the board from
+    ; the host model or the presence of SmartPort alone.
+    ldy #1                 ; Appletini, model unknown
+    lda $C7B8
+    cmp #$10
+    beq det_one
+    cmp #$11
+    bne det_restore
+    iny                    ; ONE+ falls through for a total of 3
+det_one:
+    iny
+    bne det_restore
 det_no:
+    ldy #0
+det_restore:
     pla
     bpl +
     sta SETINTCXROM
-+   lda #0
++   tya
     rts
 
 sig_offsets:
@@ -529,7 +532,11 @@ d10b: !text "Shows VT underline, CP437 and alpha.", 0
 d11a: !text "Phasor blues-rock with SSI-263 vocals.", 0
 d11b: !text "Slot 4. N/P region. Q returns here.", 0
 
-msg_found:   !text "Appletini ONE detected", 0
+banner_lo:   !byte <msg_missing, <msg_generic, <msg_one, <msg_plus
+banner_hi:   !byte >msg_missing, >msg_generic, >msg_one, >msg_plus
+msg_generic: !text "Appletini detected", 0
+msg_one:     !text "Appletini ONE detected", 0
+msg_plus:    !text "Appletini ONE+ detected", 0
 msg_missing: !text "No Appletini found - demos need one", 0
 msg_keys:    !text "Arrows 0-9/T/M  Return run  Esc quit", 0
 

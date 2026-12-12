@@ -12,6 +12,11 @@ the AD8088 MS-DOS HGR cube, Linear Text Overlay, and
 virtual cards in Appletini's configuration. The launcher probes for
 Appletini; a generic Apple II emulator does not supply all these features.
 
+The launcher checks the slot 7 SmartPort signature, then reads `$C7B8`.
+It shows **Appletini ONE** for `$10` and **Appletini ONE+** for `$11`.
+Older firmware, including F1.4.0dev21, leaves that byte at zero.
+The menu shows **Appletini detected** for zero or an unknown revision.
+
 In **New Image Modes**, press **Escape** to return to the demo menu.
 The viewer reloads BASIC.SYSTEM to run STARTUP. If that fails, ProDOS
 opens the system selector.
