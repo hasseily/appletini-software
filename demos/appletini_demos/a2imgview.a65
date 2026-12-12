@@ -38,8 +38,8 @@
 ; frame until their final A2Li commit; SHR keeps its visible AUX paint-in
 ; after $C029 takes over. The first load starts from the blanked black
 ; text page. No status text, ever.
-; If a full pass over the deck loads nothing, the viewer QUITs to
-; ProDOS instead of spinning on a black screen. The on-screen format
+; If a full pass over the deck loads nothing, the viewer exits.
+; The demo returns to STARTUP. Standalone builds use ProDOS QUIT. The on-screen format
 ; badge is drawn by the Appletini compositor (Video > Format badge),
 ; not by this loader.
 ;
@@ -488,6 +488,34 @@ quit:
     bit DHGROFF
     sta COL80OFF
     bit TEXTON
+!ifdef DEMO_MENU {
+    ; ProDOS QUIT opens Bitsy. Reload the demo disk's BASIC.SYSTEM so
+    ; it runs STARTUP. The viewer and IOBUF both lie below $2000.
+    lda #<basic_name
+    sta open_path
+    lda #>basic_name
+    sta open_path+1
+    jsr mli_open
+    bcs prodos_quit
+    lda #$20
+    ldy #$28
+    jsr read_chunk
+    php
+    jsr mli_close
+    plp
+    bcs prodos_quit
+    lda read_count
+    bne prodos_quit
+    lda read_count+1
+    cmp #$28
+    bne prodos_quit
+    jmp $2000
+
+basic_name:
+    !byte 12
+    !text "BASIC.SYSTEM"
+}
+prodos_quit:
     jsr MLI
     !byte $65
     !word quit_parms

@@ -208,8 +208,7 @@ def check_legacy_paged(src: str, data: bytes, fmt: int) -> None:
 
 
 def generate_demo_viewer() -> None:
-    """Swap the image table in a2imgview.a65 for the demo set. Everything
-    above names_lo: (loader, dispatch, keys, MLI glue) is reused as-is."""
+    """Select the demo menu exit and install the demo image table."""
     BUILD.mkdir(parents=True, exist_ok=True)
     source = VIEWER_SRC.read_text(encoding="utf-8")
     head, tail = source.split("names_lo:", 1)
@@ -235,7 +234,7 @@ def generate_demo_viewer() -> None:
         table.append(f'{label}: !byte {len(path)} : !text "{path}"')
     table.append("")
     table.append("}")
-    VIEWER_DEMO_SRC.write_text(head + "\n".join(table) + "\n",
+    VIEWER_DEMO_SRC.write_text("DEMO_MENU = 1\n" + head + "\n".join(table) + "\n",
                                encoding="utf-8")
 
 

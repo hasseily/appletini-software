@@ -585,6 +585,48 @@ def assembled_viewer_mode_checks(binary: Path, symbol_list: Path) -> None:
 
     image = binary.read_bytes()
 
+    # Execute Escape from the keyboard loop. Stub only the ProDOS MLI.
+    for fault in ("none", "open", "read", "short"):
+        ram = bytearray(65536)
+        ram[0x1000:0x1000 + len(image)] = image
+        ram[0xC000] = 0x9B
+        cpu = MPU(memory=ram, pc=symbols["wait_key"])
+        calls = []
+        for _ in range(160):
+            if cpu.pc == 0x2000:
+                break
+            if ram[cpu.pc:cpu.pc + 3] != b"\x20\x00\xbf":
+                cpu.step()
+                continue
+            op = ram[cpu.pc + 3]
+            param = cpu.WordAt(cpu.pc + 4)
+            calls.append(op)
+            if op == 0x65:
+                break
+            cpu.p &= ~cpu.CARRY
+            if op == 0xC8:
+                path = cpu.WordAt(param + 1)
+                require(ram[path:path + 13] == b"\x0cBASIC.SYSTEM", "wrong menu file")
+                ram[param + 5] = 7
+                if fault == "open":
+                    cpu.p |= cpu.CARRY
+            elif op == 0xCA:
+                require(ram[param + 1] == 7 and cpu.WordAt(param + 2) == 0x2000
+                        and cpu.WordAt(param + 4) == 0x2800, "wrong BASIC read")
+                ram[param + 6:param + 8] = (b"\xff\x27" if fault == "short"
+                                            else b"\x00\x28")
+                if fault == "read":
+                    cpu.p |= cpu.CARRY
+            else:
+                require(op == 0xCC and ram[param + 1] == 7, "wrong BASIC close")
+            cpu.pc += 6
+        expected = [0xC8] if fault == "open" else [0xC8, 0xCA, 0xCC]
+        if fault != "none":
+            expected.append(0x65)
+        require(calls == expected and (cpu.pc == 0x2000) == (fault == "none"),
+                f"wrong Escape path with {fault} fault")
+    print("PASS viewer Escape returns to BASIC.SYSTEM or falls back to QUIT")
+
     def run_mode_setter(label: str, video7_mode: int) -> str:
         memory = EnhancedIIeMemory()
         memory.data[0x2000:0x2000 + len(image)] = image

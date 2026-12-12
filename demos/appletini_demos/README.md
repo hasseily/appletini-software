@@ -12,6 +12,10 @@ the AD8088 MS-DOS HGR cube, Linear Text Overlay, and
 virtual cards in Appletini's configuration. The launcher probes for
 Appletini; a generic Apple II emulator does not supply all these features.
 
+In **New Image Modes**, press **Escape** to return to the demo menu.
+The viewer reloads BASIC.SYSTEM to run STARTUP. If that fails, ProDOS
+opens the system selector.
+
 Select **M** (or **m**) and press Return for the 102-second Phasor arrangement.
 Enable native Phasor in slot 4 on Appletini firmware F1.2.5 or later; the music
 player requires a 65C02. It uses four AY chips and both SSI-263s for centered
