@@ -21,6 +21,7 @@
 #include <conio.h>
 #include <ctype.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -35,7 +36,7 @@
 #define IMG_W      320U
 #define IMG_H      100U
 #define URL_CAP    180U
-#define REQ_CAP    420U
+#define REQ_CAP    704U
 
 #define NEWVIDEO   (*(volatile uint8_t *)0xC029)
 
@@ -60,7 +61,7 @@ void aux_fill(void);
 /* ------------------------------------------------------------------ */
 
 enum {
-    ST_HTTP, ST_SIG, ST_GCT, ST_BLOCK, ST_EXT_LABEL, ST_EXT_LEN,
+    ST_SIG, ST_GCT, ST_BLOCK, ST_EXT_LABEL, ST_EXT_LEN,
     ST_EXT_DATA, ST_IMGDESC, ST_LCT, ST_LZW_MIN, ST_SUB_LEN,
     ST_SUB_DATA, ST_DONE, ST_ERR
 };
@@ -73,7 +74,11 @@ static uint8_t hold[16];        /* small accumulation buffer */
 static uint8_t hold_n;
 static uint8_t hold_want;
 
-static uint8_t http_match;      /* \r\n\r\n progress */
+/* A TCP close can split any GIF field, even an LZW code. Keep HTTP
+ * parsing separate so that a new response leaves the decoder intact. */
+static uint8_t headers, status_ok, range_ok, header_len;
+static char header[40], offset_text[11];
+static unsigned long received;
 
 static uint16_t pal_entries;
 static uint16_t pal_byte;       /* 0..entries*3-1 */
@@ -176,7 +181,7 @@ static void pal_feed(uint8_t b)
     ++pal_byte;
     if (pal_byte == pal_entries * 3U) {
         palette_done();
-        state = ST_BLOCK;
+        state = (state == ST_LCT) ? ST_LZW_MIN : ST_BLOCK;
     }
 }
 
@@ -301,27 +306,40 @@ static void lzw_feed(uint8_t b)
     }
 }
 
-/* One byte through the whole HTTP + GIF state machine. */
+/* Only the start of each header matters. Ignore long field tails. */
+static void header_byte(uint8_t b)
+{
+    if (b == '\r') return;
+    if (b != '\n') {
+        if (header_len < sizeof(header) - 1U) {
+            header[header_len++] = (char)tolower(b);
+        }
+        return;
+    }
+    header[header_len] = '\0';
+    if (header_len == 0U) {
+        if (!status_ok || !range_ok) {
+            fail(received ? "CANNOT RESUME IMAGE" : "HTTP REQUEST FAILED");
+        }
+        headers = 0;
+    } else if (!strncmp(header, "http/", 5)) {
+        status_ok = header_len >= 13U &&
+            !strncmp(header + 8, received ? " 206 " : " 200 ", 5);
+    } else if (!strncmp(header, "content-range: bytes ", 21)) {
+        range_ok = !strncmp(header + 21, offset_text, strlen(offset_text)) &&
+                   header[21 + strlen(offset_text)] == '-';
+    }
+    header_len = 0;
+}
+
 static void step(uint8_t b)
 {
+    if (headers) {
+        header_byte(b);
+        return;
+    }
+    ++received;
     switch (state) {
-    case ST_HTTP:
-        /* scan for the \r\n\r\n that ends the response headers */
-        if (b == '\r') {
-            http_match = (http_match == 2U) ? 3U : 1U;
-        } else if (b == '\n') {
-            if (http_match == 3U) {
-                state = ST_SIG;
-                hold_n = 0;
-                hold_want = 13;
-            } else {
-                http_match = (http_match == 1U) ? 2U : 0U;
-            }
-        } else {
-            http_match = 0;
-        }
-        break;
-
     case ST_SIG:
         hold[hold_n] = b;
         ++hold_n;
@@ -356,9 +374,9 @@ static void step(uint8_t b)
             hold_n = 0;
             hold_want = 9;
         } else if (b == 0x3BU) {
-            state = (rows_done != 0U) ? ST_DONE : ST_ERR;
+            state = (got_end && rows_done == src_h && lx == 0U) ? ST_DONE : ST_ERR;
             if (state == ST_ERR) {
-                err_msg = "EMPTY GIF";
+                err_msg = "INCOMPLETE GIF";
             }
         }
         /* stray zeros between blocks: ignore */
@@ -439,7 +457,7 @@ static void step(uint8_t b)
     case ST_SUB_DATA:
         lzw_feed(b);
         --sub_left;
-        if (sub_left == 0U) {
+        if (sub_left == 0U && state != ST_ERR) {
             state = ST_SUB_LEN;
         }
         break;
@@ -457,13 +475,10 @@ void img_feed(void)
 
     progressed = 1;
 
-    while (n != 0U) {
+    while (n != 0U && state != ST_DONE && state != ST_ERR) {
         step(*p);
         ++p;
         --n;
-        if (state == ST_ERR) {
-            break;
-        }
     }
 }
 
@@ -509,15 +524,27 @@ static void build_request(void)
     req_url_encoded(url);
     req_text("&w=320&h=100&fit=cover&output=gif HTTP/1.0\r\nHost: ");
     req_text(PROXY_HOST);
-    req_text("\r\nUser-Agent: A2IMG\r\nConnection: close\r\n\r\n");
+    req_text("\r\nUser-Agent: A2IMG\r\nConnection: close\r\n");
+    headers = 1;
+    status_ok = header_len = progressed = net_closed = 0;
+    range_ok = (received == 0UL);
+    if (received) {
+        ultoa(received, offset_text, 10);
+        req_text("Range: bytes=");
+        req_text(offset_text);
+        req_text("-\r\n");
+    }
+    req_text("\r\n");
 }
 
 /* ------------------------------------------------------------------ */
 
 static void reset_decoder(void)
 {
-    state = ST_HTTP;
-    http_match = 0;
+    state = ST_SIG;
+    hold_n = 0;
+    hold_want = 13;
+    received = 0;
     err_msg = NULL;
     rows_done = 0;
     got_end = 0;
@@ -527,6 +554,7 @@ static void reset_decoder(void)
 static uint8_t fetch(void)
 {
     uint16_t idle;
+    uint8_t retries = 0;
 
     NEWVIDEO = 0x01;                /* text while we set up */
     clrscr();
@@ -536,7 +564,6 @@ static uint8_t fetch(void)
     cputs("\r\n\r\nVIA HTTP://" PROXY_HOST "  320X100 PAL256\r\n");
 
     reset_decoder();
-    build_request();
 
     cputs("\r\nRESOLVING " PROXY_HOST "...\r\n");
     if (net_resolve(PROXY_HOST) != 0U) {
@@ -544,41 +571,52 @@ static uint8_t fetch(void)
         cputs(ip65_strerror(ip65_error));
         return 0;
     }
-    cputs("CONNECTING...\r\n");
-    if (net_connect(80U) != 0U) {
-        cputs("CONNECT FAILED: ");
-        cputs(ip65_strerror(ip65_error));
-        return 0;
-    }
-    net_out_len = req_len;
-    if (net_send(req) != 0U) {
-        cputs("SEND FAILED: ");
-        cputs(ip65_strerror(ip65_error));
-        net_close();
-        return 0;
-    }
-    cputs("STREAMING (IMAGE PAINTS AS IT LOADS)...\r\n");
-
-    idle = 0;
-    while (state != ST_DONE && state != ST_ERR && !net_closed) {
-        net_poll();
-        if (progressed) {
-            progressed = 0;
-            idle = 0;
-        }
-        ++idle;
-        if (idle == 0U) {           /* 65536 polls with no progress */
-            break;
-        }
-        if (kbhit()) {
-            cgetc();
-            net_close();
+    for (;;) {
+        build_request();
+        if (!retries) cputs("CONNECTING...\r\n");
+        if (net_connect(80U) != 0U) {
             NEWVIDEO = 0x01;
-            cputs("\r\nCANCELLED.\r\n");
+            cputs("CONNECT FAILED: ");
+            cputs(ip65_strerror(ip65_error));
             return 0;
         }
+        net_out_len = req_len;
+        if (net_send(req) != 0U) {
+            NEWVIDEO = 0x01;
+            cputs("SEND FAILED: ");
+            cputs(ip65_strerror(ip65_error));
+            net_close();
+            return 0;
+        }
+        if (!retries) cputs("STREAMING (IMAGE PAINTS AS IT LOADS)...\r\n");
+
+        idle = 0;
+        while (state != ST_DONE && state != ST_ERR && !net_closed) {
+            net_poll();
+            if (progressed) {
+                progressed = 0;
+                idle = 0;
+            }
+            ++idle;
+            if (idle == 0U) {           /* 65536 polls with no progress */
+                break;
+            }
+            if (kbhit()) {
+                cgetc();
+                net_close();
+                NEWVIDEO = 0x01;
+                cputs("\r\nCANCELLED.\r\n");
+                return 0;
+            }
+        }
+        net_close();
+
+        if (state == ST_DONE || state == ST_ERR) break;
+        if (!received || ++retries > 12U) {
+            fail("IMAGE TRANSFER INTERRUPTED");
+            break;
+        }
     }
-    net_close();
 
     if (state == ST_ERR) {
         NEWVIDEO = 0x01;

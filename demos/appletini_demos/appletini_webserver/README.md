@@ -23,6 +23,22 @@ The programs establish a valid W5100 socket-memory map first, then restore the
 saved values to both IP65 and the card. Because a W5100 has no DNS register,
 the programs ask the saved gateway to resolve each requested host.
 
+## Interrupted images
+
+A2IMG keeps the GIF decoder state across TCP resets and idle timeouts.
+It requests the next byte with HTTP Range and checks the 206 response
+and starting offset before it resumes. After 12 retries or a rejected
+range, it returns to text with an error. Press R to start over.
+
+On a IIe in TURBO with F1.4.0dev21, the original viewer received a TCP
+reset after 5,576 bytes of the 32,467-byte default GIF. It waited for a
+key after drawing 16 rows and 112 pixels. The sim65 replay of that break
+matched all 32,000 pixel indices after recovery. The new viewer still
+needs a board test.
+
+Run `python tests/test_a2img_resume.py` with cc65, sim65 and Pillow.
+Pass a 320x100 GIF larger than 5,576 bytes to replay a specific image.
+
 ## Build
 
 Install [cc65](https://github.com/cc65/cc65), put `cl65` in `PATH`, then run
