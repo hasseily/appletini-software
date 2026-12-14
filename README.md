@@ -114,6 +114,7 @@ DOOM GS uses the pinned upstream v1.5 reference image for its build.
 | DOOM music | [MUSIC.hdv](music/doom/MUSIC.hdv) | 215.5 KB | MUSIC.SYSTEM |
 | House of the Rising Sun | [RISING.SUN.hdv](music/house_of_the_rising_sun/RISING.SUN.hdv) | 140 KB | SUN.SYSTEM |
 | Mockingboard demos | [Mockingboard_IIplus_IIe.po](music/mockingboard/Mockingboard_IIplus_IIe.po) | 140 KB | BASIC.SYSTEM, STARTUP menu |
+| BenchmarkeD | [BENCHTINI.hdv](diagnostics/benchmarked/BENCHTINI.hdv) | 65,535 blocks | BEMARKED.SYSTEM |
 | AUX memory tools | [AUXTOOLS.po](diagnostics/aux_memory/AUXTOOLS.po) / [AUXSTRESS.dsk](diagnostics/aux_memory/AUXSTRESS.dsk) | 140 KB each | ProDOS / DOS 3.3 diagnostics |
 | AD8088 tests | [AD8088_Test.po](diagnostics/ad8088/AD8088_Test.po) / [AD8088_Test.dsk](diagnostics/ad8088/AD8088_Test.dsk) | 800 KB / 140 KB | ProDOS / DOS 3.3 diagnostics |
 
@@ -141,6 +142,9 @@ no licence: check its rights before you redistribute that image.
 
 ## Diagnostics and examples
 
+- [BenchmarkeD](diagnostics/benchmarked/README.md) measures file and block
+  speeds with the Appletini slot 7 clock. It includes a read-only comparison
+  of ProDOS READ_BLOCK and the slot driver.
 - [SPEEDO](diagnostics/speed_dashboard/README.md): a speed dashboard for the
   Apple //e, //c and IIgs. It measures the CPU speed and the cycle count of
   each instruction, with or without an accelerator.
