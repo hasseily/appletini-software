@@ -1,0 +1,1350 @@
+!cpu 6502
+; GSLA for Appletini. Adapted from Jason Andersen's gslaplay (MIT).
+; ProDOS starts SYS at $2000. Move out of both 32K display fields.
+* = $2000
+    sei
+    cld
+    ldx #$ff
+    txs
+    sta $c000
+    sta $c002
+    sta $c004
+    sta $c008
+    ldx #0
+relocate:
+    !for page,0,22 {
+        lda $2000 + page*256,x
+        sta $a000 + page*256,x
+    }
+    inx
+    beq +
+    jmp relocate
++
+    jmp start
+
+!pseudopc $a000 + (* - $2000) {
+MLI = $bf00
+KBD = $c000
+STROBE = $c010
+HEADER = $0c00
+; Fields use separate MLI open buffers ($B700, $BB00) and read windows.
+; Only the active stream's context is in zero page.
+ctx = $60
+ref = ctx
+buf = ctx+1
+capacity = ctx+2
+src = ctx+3
+limit = ctx+5
+pos = ctx+7                 ; file offset of next refill
+stop = ctx+10               ; exclusive chunk limit
+initial = ctx+13            ; pairs of 24-bit start/end offsets
+anim = ctx+19
+ring = ctx+25
+ctx_size = 26
+dirty = $7a                 ; shared by both fields, outside ctx
+use_aux = $7b
+original = $7c
+dst = $80
+after = $82
+dict = $84
+length = $86
+opcode = $88
+part = $8a
+ptr = $8c
+copy_zp = $90
+
+!macro mli .cmd, .params {
+    jsr MLI
+    !byte .cmd
+    !word .params
+    bcc +
+    jmp io_error
++
+}
+!macro copy3 .from, .to {
+    !for .i,0,2 {
+        lda .from+.i
+        sta .to+.i
+    }
+}
+start:
+    lda #0
+    sta $03f4
+    sta $c00c
+    sta $c00e
+    jsr close_all
+    ; Mark system and code pages busy. OPEN owns the two 1K buffers.
+    lda #0
+    ldx #23
+-   sta $bf58,x
+    dex
+    bpl -
+    lda #$cf
+    sta $bf58
+    lda #$ff
+    sta $bf6c
+    sta $bf6d
+    lda #$fe
+    sta $bf6e
+    lda #1
+    sta $bf6f
+    sta $bffd
+    lda $fbb3
+    cmp #6
+    bne no_vbl
+    inc use_vbl
+    sec
+    jsr $fe1f
+    bcs no_vbl
+    inc gs
+    lda $c035
+    sta old_shadow
+    lda $c029
+    sta old_video
+no_vbl:
+    lda gs
+    bne +
+    lda #0
+    sta $c073               ; Appletini displays RamWorks bank zero
++   jsr disconnect_ram
+    ldx #copy_end-copy_start-1
+-   lda copy_start,x
+    sta copy_zp,x
+    dex
+    bpl -
+    ; Check that writes to AUX really leave MAIN alone, including on
+    ; a physical ][+ with the virtual TransWarp switched off.
+    lda #$55
+    sta $2000
+    sta $c005
+    lda #$aa
+    sta $2000
+    sta $c004
+    lda $2000
+    cmp #$55
+    bne +
+    jsr copy_zp+(probe-copy_start)
+    cmp #$aa
+    bne +
+    inc has_aux
+    lda #1                  ; vTW also supplies RDVBLBAR on a ][+
+    sta use_vbl
++   lda $bf30
+    sta unit
+    +mli $c5, online_params
+    lda HEADER
+    and #15
+    beq io_error
+    tax
+    inx
+    stx HEADER-1
+    lda #'/'
+    sta HEADER
+    +mli $c6, prefix_params
+    jmp menu
+
+; Remove /RAM from the ProDOS device list before using auxiliary RAM.
+disconnect_ram:
+    lda $bf98
+    and #$30
+    cmp #$30
+    bne .done
+    ldy $bf31
+    bmi .done
+-   lda $bf32,y
+    and #$f3
+    cmp #$b3
+    beq +
+    dey
+    bpl -
+    rts
++
+shift_units:
+    cpy $bf31
+    beq +
+    lda $bf33,y
+    sta $bf32,y
+    iny
+    jmp shift_units
++   lda #0
+    sta $bf32,y
+    dec $bf31
+    lda $bf10
+    sta $bf26
+    lda $bf11
+    sta $bf27
+.done:
+    rts
+
+close_all:
+    jsr MLI
+    !byte $cc
+    !word close_params
+    rts
+io_error:
+    lda #<disk_msg
+    ldx #>disk_msg
+    jmp error
+invalid:
+    lda #<bad_msg
+    ldx #>bad_msg
+    jmp error
+need_aux:
+    lda #<aux_msg
+    ldx #>aux_msg
+error:
+    sta ptr
+    stx ptr+1
+    jsr text_mode
+    ldy #0
+-   lda (ptr),y
+    beq +
+    ora #$80
+    sta $0528,y
+    iny
+    bne -
++   bit STROBE
+-   bit KBD
+    bpl -
+    jmp menu
+
+text_mode:
+    sta $c002
+    sta $c004
+    sta $c000
+    sta $c00c
+    bit $c05f
+    bit $c054
+    bit $c052
+    bit $c051
+    lda old_video
+    sta $c029
+    lda gs
+    beq +
+    lda old_shadow
+    sta $c035
++   lda #0
+    sta $087c
+    sta $407c
+    sta $c005
+    sta $9df8
+    sta $9dfc
+    sta $c004
+    lda #$a0
+    ldx #0
+-   sta $400,x
+    sta $500,x
+    sta $600,x
+    sta $700,x
+    inx
+    bne -
+    rts
+
+menu:
+    sei
+    cld
+    ldx #$ff
+    txs
+    jsr text_mode
+    jsr close_all
+    lda #<menu_data
+    sta ptr
+    lda #>menu_data
+    sta ptr+1
+    ldy #0
+menu_line:
+    lda (ptr),y
+    sta dst
+    iny
+    lda (ptr),y
+    beq menu_drawn
+    sta dst+1
+    iny
+-   lda (ptr),y
+    iny
+    cmp #0
+    beq +
+    sty part
+    ldy #0
+    sta (dst),y
+    ldy part
+    inc dst
+    bne -
+    inc dst+1
+    jmp -
++   tya
+    clc
+    adc ptr
+    sta ptr
+    bcc +
+    inc ptr+1
++   ldy #0
+    jmp menu_line
+menu_drawn:
+    bit STROBE
+menu_wait:
+    lda KBD
+    bpl menu_wait
+    bit STROBE
+    and #$7f
+    cmp #27
+    beq quit
+    cmp #'O'
+    beq open_name
+    cmp #'o'
+    beq open_name
+    cmp #13
+    bne +
+    lda #'1'
++   sec
+    sbc #'1'
+    cmp catalog
+    bcs menu_wait
+    asl
+    tax
+    lda catalog+1,x
+    sta ptr
+    lda catalog+2,x
+    sta ptr+1
+    ldy #48
+-   lda (ptr),y
+    sta mode,y
+    dey
+    bpl -
+    jmp play
+quit:
+    jsr MLI
+    !byte $65
+    !word quit_params
+    jmp menu
+
+; Open an ordinary GSLA by ProDOS name. An optional companion is the
+; second field of a self-describing paged SHR4 animation.
+open_name:
+    jsr text_mode
+    ldx #prompt_end-prompt-1
+-   lda prompt,x
+    ora #$80
+    sta $0480,x
+    dex
+    bpl -
+    ldx #0
+    stx mode
+    stx native
+    jsr name_input
+    lda first
+    beq cancel
+    ldx #16
+    jsr name_input
+    jmp play
+cancel:
+    jmp menu
+name_input:
+    ldy #0
+name_wait:
+    lda #$df
+    sta $0583,x
+-   lda KBD
+    bpl -
+    bit STROBE
+    pha
+    lda #$a0
+    sta $0583,x
+    pla
+    and #127
+    cmp #27
+    beq cancel
+    cmp #13
+    beq name_done
+    cmp #8
+    beq erase
+    cmp #32
+    bcc name_wait
+    cpy #15
+    beq name_wait
+    cmp #'a'
+    bcc +
+    and #$df
++   inx
+    sta first,x
+    ora #$80
+    sta $0582,x
+    iny
+    jmp name_wait
+erase:
+    cpy #0
+    beq name_wait
+    lda #$a0
+    sta $0582,x
+    dex
+    dey
+    jmp name_wait
+name_done:
+    txa
+    and #$10
+    tax
+    tya
+    sta first,x
+    rts
+prompt:
+    !text "   SHR NAME        FIELD 2 IF PAIRED"
+prompt_end:
+
+; A catalog record holds the video mode followed by three ProDOS names.
+; Optional field two is MAIN. Optional third name is a native GS rendition.
+play:
+    ldx #loading_end-loading-1
+-   lda loading,x
+    sta $06a8+14,x
+    dex
+    bpl -
+    lda #0
+    sta paused
+    sta credit
+    sta field
+    sta paired
+    sta mirror
+    lda gs
+    bne setup_gs
+    lda has_aux
+    bne +
+    jmp try_native
+setup_gs:
+    lda old_shadow
+    and #$e1                ; enable HGR, HGR2, SHR and auxiliary HGR shadows
+    sta $c035
+try_native:
+    lda native
+    beq +
+    ldx #15
+-   lda native,x
+    sta first,x
+    dex
+    bpl -
+    lda #0
+    sta mode
+    sta second
++   lda second
+    beq single
+    lda has_aux
+    beq need_aux_jump
+    inc paired
+single:
+    lda #$0c
+    sta buf
+    lda #$0a
+    ldx paired
+    bne +
+    lda #$14
+    ldx mode
+    bne +
+    ldx has_aux
+    bne large
+    inc mirror
+    bne +
+large:
+    lda #$94
++   sta capacity
+    lda #<first
+    ldx #>first
+    ldy #$b7
+    jsr open_stream
+    lda paired
+    beq ready
+    jsr swap
+    lda #$16
+    sta buf
+    lda #$0a
+    sta capacity
+    lda #<second
+    ldx #>second
+    ldy #$bb
+    jsr open_stream
+    lda ring
+    cmp saved+(ring-ctx)
+    bne bad_jump
+    jsr swap
+ready:
+    lda gs
+    beq +
+    lda mode
+    bne +
+    lda #$41                ; linearize Mega II AUX before INIT, still in text
+    sta $c029
++   jsr initialize
+    jsr select_video
+    jsr choose_pacing
+    lda settle
+    beq +
+    sta dirty
+    jsr pace                ; make INIT visible before the first delta
++   jmp begin_loop
+need_aux_jump:
+    jmp need_aux
+bad_jump:
+    jmp invalid
+
+swap:
+    ldx #ctx_size-1
+-   ldy ctx,x
+    lda saved,x
+    sta ctx,x
+    tya
+    sta saved,x
+    dex
+    bpl -
+    lda field
+    eor #1
+    sta field
+    rts
+
+initialize:
+    jsr init_one
+    lda paired
+    beq +
+    jsr swap
+    jsr init_one
+    jsr swap
++   rts
+init_one:
+    ldx #initial-ctx
+    jsr begin_chunk
+    jsr decode
+    cmp #6
+    bne bad_jump
+    rts
+begin_loop:
+    lda #0
+    sta saw_frame
+    ldx #anim-ctx
+    jsr begin_chunk
+    lda paired
+    beq next_frame
+    jsr swap
+    ldx #anim-ctx
+    jsr begin_chunk
+    jsr swap
+next_frame:
+    lda #0
+    sta dirty
+    jsr decode
+    sta result
+    lda paired
+    beq +
+    jsr swap
+    jsr decode
+    cmp result
+    bne bad_jump
+    jsr swap
++   lda result
+    cmp #6
+    bne frame_ready
+    lda saw_frame
+    beq bad_jump
+    lda ring
+    bmi begin_loop
+    jsr initialize
+    jsr tick
+    jmp begin_loop
+frame_ready:
+    lda #1
+    sta saw_frame
+    jsr tick
+    jmp next_frame
+
+tick:
+    bit KBD
+    bpl no_key
+    lda KBD
+    bit STROBE
+    and #127
+    cmp #' '
+    bne +
+    lda paused
+    eor #1
+    sta paused
+    jmp no_key
++   cmp #21                 ; right arrow advances one frame
+    bne +
+    lda #1
+    sta paused
+    jmp pace
++   jmp menu
+no_key:
+    lda paused
+    bne tick
+
+; Appletini first samples the video write count at line 0, then publishes
+; only if it is unchanged at the next line 0. Leave BOTH banks untouched
+; across those markers. Count the extra tick toward an encoded hold.
+pace:
+    lda settle
+    beq wait_frame
+    lda dirty
+    beq unchanged
+    jsr wait_frame
+    lda #1
+    sta credit
+    bne wait_frame
+unchanged:
+    lda credit
+    beq wait_frame
+    dec credit
+    rts
+
+wait_frame:
+    lda use_vbl
+    beq delay
+    lda #4                  ; bounded even with a stuck VBL bit
+    ldx #0
+    ldy #0
+-   bit $c019
+    bpl +
+    dex
+    bne -
+    dey
+    bne -
+    sec
+    sbc #1
+    bne -
+    beq timeout
++   lda #4
+    ldx #0
+    ldy #0
+-   bit $c019
+    bmi +
+    dex
+    bne -
+    dey
+    bne -
+    sec
+    sbc #1
+    bne -
+timeout:
+    lda #0
+    sta use_vbl
+delay:
+    ldy #13
+    lda settle
+    beq +
+    ldy #17                  ; >20 ms at 1 MHz, including PAL
++
+-   ldx #255
+--  dex
+    bne --
+    dey
+    bne -
++   rts
+
+; The GS uses native video. Legacy page modes and paired SHR4 need a
+; stable shadow, as does progressive RGGB. Treat single SHR4 conservatively.
+choose_pacing:
+    lda #0
+    sta settle
+    lda gs
+    bne +
+    lda mode
+    ora paired
+    bne slow_video
+    lda mirror
+    bne main_magic
+    jsr copy_zp+(aux_magic-copy_start)
+    jmp check_magic
+main_magic:
+    lda $9dfc
+check_magic:
+    cmp #$d3                ; high-ASCII S of SHR4
+    bne +
+slow_video:
+    inc settle
++   rts
+
+; 0 SHR, 1 HGR, 2 DHGR, 3 Video-7 MIX, 4 lores, 5 double lores.
+; A2Li (MAIN page 2) and SHR4 (AUX) are part of the decoded frame.
+select_video:
+    lda mode
+    bne select_legacy
+    lda mirror
+    beq +
+    ; A 64K machine can show the first field, but cannot weave two.
+    sta $c005
+    lda #0
+    sta $9df8
+    sta $c004
++   lda #$c1
+    sta $c029
+    rts
+select_legacy:
+    bit $c052
+    bit $c054
+    bit $c057
+    cmp #4
+    bcc +
+    bit $c056
++   cmp #3
+    beq mix
+    sta $c00d
+    bit $c05e
+    bit $c05f
+    jmp an3
+mix:
+    sta $c00c
+    bit $c05e
+    bit $c05f
+    sta $c00d
+an3:
+    bit $c05e
+    bit $c05f
+    bit $c05e
+    lda paired
+    bne +
+    bit $c05f
+    sta $c00c
++   bit $c050
+    rts
+
+; Read the header and walk inclusive-length chunks once per open.
+; All positions use ProDOS's 24-bit file offsets, not 65816 banks.
+open_stream:
+    sta path
+    stx path+1
+    sty io_buf+1
+    +mli $c8, open_params
+    lda open_ref
+    sta ref
+    sta eof_ref
+    sta read_ref
+    +mli $d1, eof_params
+    lda #20
+    jsr header_read
+    ldx #3
+-   lda HEADER,x
+    cmp magic,x
+    bne reject
+    dex
+    bpl -
+    ldx #2
+-   lda HEADER+4,x
+    cmp eof,x
+    bne reject
+    dex
+    bpl -
+    lda HEADER+9
+    sta ring
+    and #127
+    ora HEADER+8
+    ora HEADER+7
+    bne reject
+    ldx #5
+-   lda HEADER+10,x
+    cmp geometry,x
+    bne reject
+    dex
+    bpl -
+    lda #0
+    sta found
+    sta pos+1
+    sta pos+2
+    lda #20
+    sta pos
+chunk:
+    jsr seek
+    lda #8
+    jsr header_read
+    lda HEADER+7
+    bne reject
+    lda HEADER+5
+    ora HEADER+6
+    bne +
+    lda HEADER+4
+    cmp #8
+    bcc reject
++   clc
+    ldx #0
+-   lda pos,x
+    adc HEADER+4,x
+    sta stop,x
+    inx
+    txa
+    eor #3
+    bne -
+    bcs reject
+    jsr check_eof
+    ldx #3
+-   lda HEADER,x
+    cmp init_tag,x
+    bne try_anim
+    dex
+    bpl -
+    ldx #initial-ctx
+    lda #1
+    bne record_chunk
+reject:
+    jmp invalid
+try_anim:
+    ldx #3
+-   lda HEADER,x
+    cmp anim_tag,x
+    bne skip_unknown
+    dex
+    bpl -
+    ldx #anim-ctx
+    lda #2
+record_chunk:
+    bit found
+    bne reject
+    ora found
+    sta found
+    clc
+    lda pos
+    adc #8
+    sta ctx,x
+    lda pos+1
+    adc #0
+    sta ctx+1,x
+    lda pos+2
+    adc #0
+    sta ctx+2,x
+    !for n,0,2 {
+        lda stop+n
+        sta ctx+3+n,x
+    }
+skip_unknown:
+    +copy3 stop,pos
+    jsr check_eof
+    beq +
+    jmp chunk
++   lda found
+    cmp #3
+    bne reject
+    rts
+check_eof:
+    ldx #2
+-   lda stop,x
+    cmp eof,x
+    bcc +
+    bne reject
+    dex
+    bpl -
+    lda #0
++   rts
+header_read:
+    sta request
+    lda #0
+    sta request+1
+    sta data_ptr
+    lda #>HEADER
+    sta data_ptr+1
+    jmp read_exact
+
+begin_chunk:
+    !for n,0,2 {
+        lda ctx+n,x
+        sta pos+n
+        lda ctx+3+n,x
+        sta stop+n
+    }
+    lda #0
+    sta src
+    sta src+1
+    sta limit
+    sta limit+1
+seek:
+    +copy3 pos,mark
+    lda ref
+    sta mark_ref
+    +mli $ce, mark_params
+    rts
+
+; A zero command points to the next file-relative 64 KiB boundary.
+; pos - (limit - src) - 2 is the command offset, even at $xxFFFE.
+bank_skip:
+    sec
+    lda limit
+    sbc src
+    sta part
+    lda limit+1
+    sbc src+1
+    sta part+1
+    clc
+    lda part
+    adc #2
+    sta part
+    bcc +
+    inc part+1
++   sec
+    lda pos
+    sbc part
+    lda pos+1
+    sbc part+1
+    lda pos+2
+    adc #0
+    bcs corrupt
+    sta pos+2
+    lda #0
+    sta pos
+    sta pos+1
+    sta $c004
+    jsr seek
+    jsr refill
+    jmp command
+
+refill:
+    sta $c004               ; all MLI parameters and data live in MAIN
+    sec
+    lda stop
+    sbc pos
+    sta request
+    lda stop+1
+    sbc pos+1
+    sta request+1
+    lda stop+2
+    sbc pos+2
+    bcc corrupt
+    bne full
+    lda request+1
+    cmp capacity
+    bcs full
+    ora request
+    beq corrupt
+    bne refill_size
+corrupt:
+    jmp invalid
+full:
+    lda #0
+    sta request
+    lda capacity
+    sta request+1
+refill_size:
+    lda ref
+    sta read_ref
+    lda #0
+    sta data_ptr
+    sta src
+    lda buf
+    sta data_ptr+1
+    sta src+1
+    jsr read_exact
+    lda request
+    sta limit
+    clc
+    adc pos
+    sta pos
+    lda request+1
+    adc pos+1
+    sta pos+1
+    bcc +
+    inc pos+2
++   clc
+    lda buf
+    adc request+1
+    sta limit+1
+    lda use_aux
+    beq +
+    sta $c005
++   rts
+read_exact:
+    +mli $ca, read_params
+    lda got
+    cmp request
+    bne corrupt
+    lda got+1
+    cmp request+1
+    bne corrupt
+    rts
+
+; Return a little-endian word in X (low) and A (high). Check the
+; window once on the common path. Split words can cross a refill.
+get_word:
+    lda src+1
+    cmp limit+1
+    bne +
+    lda limit
+    sec
+    sbc src
+    cmp #2
+    bcc split_word
++   lda src
+    cmp #$ff
+    beq split_word
+    ldy #0
+    lda (src),y
+    tax
+    iny
+    lda (src),y
+    inc src
+    inc src
+    bne +
+    inc src+1
++   ora #0
+    rts
+split_word:
+    jsr get_byte
+    pha
+    jsr get_byte
+    tay
+    pla
+    tax
+    tya
+    rts
+
+get_byte:
+    lda src+1
+    cmp limit+1
+    bne +
+    lda src
+    cmp limit
+    bne +
+    jsr refill
++   ldy #0
+    lda (src),y
+    inc src
+    bne +
+    inc src+1
++   rts
+
+; Adaptation of gslaplay asm/play.s. A frame is the dictionary. Forward
+; copy is essential: references can repeat a pattern just written.
+decode:
+    lda #0
+    sta dst
+    sta use_aux
+    lda #$20
+    ldx mode
+    cpx #4
+    bcc +
+    lda #4
++   sta dst+1
+    lda field
+    bne command
+    lda paired
+    bne +
+    lda mode
+    ora mirror
+    bne command
++   inc use_aux
+    ; Keep RAMWRT on for this field. All changing decoder state is
+    ; in zero page. Return to MAIN before ProDOS, errors and field swaps.
+    sta $c005
+command:
+    jsr get_word
+    stx opcode
+    sta opcode+1
+    bmi run
+    lda opcode
+    and #1
+    bne run
+    lda opcode+1
+    bne broken
+    lda opcode
+    bne +
+    jmp bank_skip
++   cmp #2
+    beq return_frame
+    cmp #6
+    bne broken
+    ; EOF must be the very last word of this chunk.
+    lda src
+    cmp limit
+    bne broken
+    lda src+1
+    cmp limit+1
+    bne broken
+    ldx #2
+-   lda pos,x
+    cmp stop,x
+    bne broken
+    dex
+    bpl -
+    lda #6
+return_frame:
+    ldx use_aux
+    beq +
+    sta $c004
++   rts
+broken:
+    jmp invalid
+run:
+    lda mirror
+    beq +
+    lda dst
+    sta original
+    lda dst+1
+    sta original+1
++   lda opcode+1
+    and #$7f
+    lsr
+    sta length+1
+    lda opcode
+    ror
+    clc
+    adc #1
+    sta length
+    bcc +
+    inc length+1
++   clc
+    lda dst
+    adc length
+    sta after
+    lda dst+1
+    adc length+1
+    sta after+1
+    jsr check_end
+    bit opcode+1
+    bpl literal
+    lda opcode
+    lsr
+    bcs advance
+    jsr get_word
+    stx dict
+    sta dict+1
+    ldx mode
+    cpx #4
+    bcc +
+    sec
+    sbc #$1c                ; GSLA $2000 -> lores $0400
+    sta dict+1
+    cmp #4
+    bcc broken
+    bcs dict_end
++   cmp #$20
+    bcc broken
+dict_end:
+    clc
+    lda dict
+    adc length
+    tay
+    lda dict+1
+    adc length+1
+    bcs broken
+    ldx mode
+    cmp max_page,x
+    bcc +
+    bne broken
+    cpy #0
+    bne broken
++
+    lda use_aux
+    jsr copy_zp
+    jmp written
+advance:
+    lda after
+    sta dst
+    lda after+1
+    sta dst+1
+    jmp command
+
+; A is exclusive high byte. Only an exact page end can equal the limit.
+check_end:
+    ldx mode
+    cmp max_page,x
+    bcc +
+    bne bad_end
+    lda after
+    bne bad_end
++   rts
+bad_end:
+    jmp invalid
+
+; Split literals only at a buffer edge, never inside an MLI call.
+literal:
+    sec
+    lda limit
+    sbc src
+    sta part
+    lda limit+1
+    sbc src+1
+    sta part+1
+    ora part
+    bne +
+    jsr refill
+    jmp literal
++   lda part
+    cmp length
+    lda part+1
+    sbc length+1
+    bcc +
+    lda length
+    sta part
+    lda length+1
+    sta part+1
++   lda src
+    sta dict
+    lda src+1
+    sta dict+1
+    jsr copy_part
+    clc
+    lda src
+    adc part
+    sta src
+    lda src+1
+    adc part+1
+    sta src+1
+    sec
+    lda length
+    sbc part
+    sta length
+    lda length+1
+    sbc part+1
+    sta length+1
+    ora length
+    beq written
+    clc
+    lda dst
+    adc part
+    sta dst
+    lda dst+1
+    adc part+1
+    sta dst+1
+    jmp literal
+written:
+    lda #1
+    sta dirty
+    lda mirror
+    bne +
+    jmp advance
++   ; On a 64K Apple keep dictionary bytes in MAIN. The card still
+    ; observes RAMWRT, even on a ][+ motherboard without an MMU.
+    lda original
+    sta dict
+    sta dst
+    lda original+1
+    sta dict+1
+    sta dst+1
+    sec
+    lda after
+    sbc dst
+    sta part
+    lda after+1
+    sbc dst+1
+    sta part+1
+    sta $c005
+    jsr copy_part
+    sta $c004
+    jmp advance
+copy_part:
+    ldx part+1
+    ldy #0
+    jmp copy_test
+copy_page:
+-   !for i,1,4 {
+        lda (dict),y
+        sta (dst),y
+        iny
+    }
+    bne -
+    inc dict+1
+    inc dst+1
+    dex
+copy_test:
+    cpx #0
+    bne copy_page
+    ldx part
+    beq +
+-   lda (dict),y
+    sta (dst),y
+    iny
+    dex
+    bne -
++   lda dst+1
+    sec
+    sbc part+1
+    sta dst+1
+    rts
+
+; Only zero page, stack and I/O stay visible while RAMRD is on.
+copy_start:
+    beq +
+    sta $c003
++   ldx length+1
+    ldy #0
+    cpx #0
+    beq ++
+-   !for i,1,4 {
+        lda (dict),y
+        sta (dst),y
+        iny
+    }
+    bne -
+    inc dict+1
+    inc dst+1
+    dex
+    bne -
+++  ldx length
+    beq +
+-   lda (dict),y
+    sta (dst),y
+    iny
+    dex
+    bne -
++   lda use_aux
+    beq +
+    sta $c002
++   rts
+probe:
+    sta $c003
+    lda $2000
+    sta $c002
+    rts
+aux_magic:
+    sta $c003
+    lda $9dfc
+    sta $c002
+    rts
+copy_end:
+!if copy_end-copy_start > $70 { !error "Zero page overflow" }
+
+magic: !text "GSLA"
+geometry: !word 160,200,$8000
+init_tag: !text "INIT"
+anim_tag: !text "ANIM"
+max_page: !byte $a0,$60,$60,$60,$0c,$0c
+disk_msg: !text " DISK ERROR - PRESS A KEY",0
+bad_msg: !text " INVALID GSLA STREAM - PRESS A KEY",0
+aux_msg: !text " NEED 128K OR VTW - PRESS A KEY",0
+loading: !text "LOADING"
+loading_end:
+old_shadow: !byte 0
+old_video: !byte 1
+gs: !byte 0
+use_vbl: !byte 0
+has_aux: !byte 0
+field: !byte 0
+mirror: !byte 0
+saw_frame: !byte 0
+result: !byte 0
+paused: !byte 0
+settle: !byte 0
+credit: !byte 0
+paired: !byte 0
+found: !byte 0
+saved: !fill ctx_size,0
+mode: !byte 0
+first: !fill 16,0
+second: !fill 16,0
+native: !fill 16,0
+online_params: !byte 2
+unit: !byte 0
+    !word HEADER
+prefix_params: !byte 1
+    !word HEADER-1
+open_params: !byte 3
+path: !word 0
+io_buf: !word 0
+open_ref: !byte 0
+eof_params: !byte 2
+eof_ref: !byte 0
+eof: !fill 3,0
+mark_params: !byte 2
+mark_ref: !byte 0
+mark: !fill 3,0
+read_params: !byte 4
+read_ref: !byte 0
+data_ptr: !word 0
+request: !word 0
+got: !word 0
+close_params: !byte 1,0
+quit_params: !byte 4,0,0,0,0,0,0
+!source "build/catalog.a65"
+!if * > $b700 { !error "Player overlaps MLI buffers" }
+}

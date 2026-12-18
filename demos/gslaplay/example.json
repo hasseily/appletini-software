@@ -1,0 +1,4 @@
+[
+  {"title":"Water","mode":"shr","streams":["animations/WATER.GSLA"]},
+  {"title":"Ring","mode":"shr4i","streams":["animations/RING.0","animations/RING.1"],"native":"animations/RING.0"}
+]

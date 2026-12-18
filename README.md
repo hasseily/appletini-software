@@ -51,6 +51,9 @@ pages: open `libtini/docs/index.html` in a browser.
   ProDOS showcase disk, with its HGR launcher, video and speed demos,
   network apps, SuperSprite demo, AD8088 MS-DOS HGR cube, and a Phasor
   performance of House of the Rising Sun with SSI-263 singing.
+- [GSLA Play](demos/gslaplay/README.md) plays six animations from a bootable
+  SmartPort disk on a 6502 or later. It supports paired SHR4 streams,
+  HGRi and DHGRi, with alternate playback on 64K machines and the IIgs.
 - [FATDOG MAGIC](demos/fatdog_magic/README.md): a bootable 32 MB
   ProDOS gallery with an HGR folder menu and 32 images converted by FATDOG
   in Standard HGR and 20 in Brooks SHR-3200, plus the Appletini demo image formats. Use phosphor blur
@@ -103,6 +106,7 @@ DOOM GS uses the pinned upstream v1.5 reference image for its build.
 | Project | Image | Size | Boots |
 |---|---|---|---|
 | Appletini Demos | [Appletini_Demos.zip](demos/appletini_demos/Appletini_Demos.zip) | 32 MB extracted | BASIC.SYSTEM, STARTUP launcher |
+| GSLA Play | [GSLA.hdv](demos/gslaplay/GSLA.hdv) | 2 MiB | GSLA.SYSTEM |
 | FATDOG MAGIC | [FATDOG_MAGIC.po](demos/fatdog_magic/FATDOG_MAGIC.po) | 32 MB | MAGIC.SYSTEM |
 | Glyph Lab | [Glyph-Lab.hdv](demos/glyph_lab/Glyph-Lab.hdv) | 800 KiB | GLYPH.SYSTEM |
 | Appletini Invasion | [Appletini-Invasion.hdv](demos/appletini_invasion/Appletini-Invasion.hdv) | 800 KB | INVASION.SYSTEM |
