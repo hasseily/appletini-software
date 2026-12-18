@@ -18,32 +18,13 @@ sys.path.insert(0, str(ROOT / "demos/bilestoad/tools"))
 import prodos
 
 DEFAULT = [
-    ("WATER", "shr", "WATER.GSLA", "", ""),
-    ("GOT THIS", "shr", "GOTTHIS.GSLA", "", ""),
-    ("RING", "shri", "RING.0", "RING.1", "RING.0"),
-    ("VORTEX", "shri", "VORTEX.0", "VORTEX.1", "VORTEX.GS"),
-    ("ORBIT", "hgri", "ORBIT.GSLA", "", ""),
-    ("TIDE", "dhgri", "TIDE.AUX", "TIDE.MAIN", "TIDE.GS"),
+    ("WATER", "shr", "WATER.GSLA", ""),
+    ("GOT THIS", "shr", "GOTTHIS.GSLA", ""),
+    ("RING", "shri", "RING.0", "RING.1"),
+    ("VORTEX", "shri", "VORTEX.0", "VORTEX.1"),
+    ("ORBIT", "hgri", "ORBIT.GSLA", ""),
+    ("TIDE", "dhgri", "TIDE.AUX", "TIDE.MAIN"),
 ]
-
-
-def gs_vortex(a, b):
-    """Make a native 320x200 grayscale version of the 640x400 RGGB clip."""
-    from struct import pack
-    palette = b"".join(pack("<H", i*0x111) for i in range(16))
-    # One Bayer tile per output pixel. Weight green twice as heavily.
-    luma = [((v >> 6)*3 + ((v >> 4)&3)*3, ((v >> 2)&3)*3 + (v&3)*3)
-            for v in range(256)]
-    lower = [(((v >> 6)*3 + ((v >> 4)&3)), ((v >> 2)&3)*3 + (v&3))
-             for v in range(256)]
-    for a_frame, b_frame in zip(frames(a), frames(b)):
-        out = bytearray(32768)
-        for i in range(32000):
-            x, y = luma[a_frame[i]]
-            u, v = lower[b_frame[i]]
-            out[i] = ((x+u+1)//2 << 4) | (y+v+1)//2
-        out[0x7e00:0x7e20] = palette
-        yield bytes(out)
 
 
 def pack_raw(mode, images, ticks):
@@ -60,11 +41,8 @@ def examples(odds):
         for name, data in extract(odds):
             (cache / name).write_bytes(data)
     data = {name: (cache / name).read_bytes() for name in SAMPLES}
-    # A grayscale Bayer reduction avoids displaying the raw mosaic on a GS.
-    data["VORTEX.GS"] = encode(list(gs_vortex(data["VORTEX.0"], data["VORTEX.1"]))[:-1])
     data["ORBIT.GSLA"], = pack_raw("hgri", orbit(), 3)
     data["TIDE.AUX"], data["TIDE.MAIN"] = pack_raw("dhgri", tide(), 4)
-    data["TIDE.GS"] = encode(tide(shr=True), 4)
     return DEFAULT, data
 
 
@@ -88,14 +66,9 @@ def custom(path):
                     banks[j] = encode(bank[:-1])
         names = [f"CLIP{i}.{n}" for n in range(len(banks))]
         data.update(zip(names, banks))
-        if "native" in item:
-            native = f"CLIP{i}.GS"
-            data[native] = (path.parent / item["native"]).read_bytes()
-        else:
-            native = ""
         check(len(names) in (1, 2), "supply one stream per bank")
         programs.append((item["title"].upper(), mode, names[0],
-                         names[1] if len(names) == 2 else "", native))
+                         names[1] if len(names) == 2 else ""))
     return programs, data
 
 
@@ -114,7 +87,7 @@ def catalog(programs, data):
 
     line(1, "     APPLETINI    /    GSLA PLAY     ", True)
     line(3, "CHOOSE AN ANIMATION")
-    for i, (title, mode, first, second, native) in enumerate(programs):
+    for i, (title, mode, first, second) in enumerate(programs):
         family = mode.rstrip("ip")
         index = MODES.index(family)
         check(mode in (family, family+"i", family+"p"), mode)
@@ -129,11 +102,11 @@ def catalog(programs, data):
                       init[0x7df8] == (1 if mode == "shri" else 2),
                       "wrong paged SHR4 marker in "+name)
         lines.append(f"rec{i}: !byte {index}")
-        for j, name in enumerate((first, second, native)):
+        for name in (first, second):
             check(len(name) <= 15, "ProDOS filename")
             lines.append(f'!byte {len(name)}\n!text "{name}"\n!fill {15-len(name)},0')
             if name:
-                counts.append(sum(1 for _ in frames(data[name], 32768 if j == 2 else size)))
+                counts.append(sum(1 for _ in frames(data[name], size)))
         check(len(set(counts)) == 1, "frame counts differ for "+title)
         label = {"shri": "SHR4 I", "shrp": "SHR4 P"}.get(mode, mode.upper())
         if mode == "shr" and next(frames(data[first]))[0x7dfc:0x7e00] == SHR4:

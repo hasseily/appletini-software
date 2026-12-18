@@ -60,11 +60,9 @@ class Player:
         check(edges >= 2 and end-start >= period,
               f"{label} released too early ({edges} line-zero markers)")
 
-    def verify(self, index, program, small=False):
-        title, mode, first, second, native = program
+    def verify(self, index, program):
+        title, mode, first, second = program
         self.key(str(index))
-        if small and native:
-            mode, first, second = "shr", native, ""
         self.stop("select_video")
         paged = mode.endswith(("i", "p"))
         if paged:
@@ -89,8 +87,6 @@ class Player:
             if j:
                 self.stop("frame_ready")
             for (bank, name), raw in zip(banks, expected):
-                if small and not kind:
-                    raw = raw[:0x7df8] + b"\0" + raw[0x7df9:]
                 actual = self.m.read(bank, base, size)
                 if actual != raw:
                     off = next(k for k in range(size) if actual[k] != raw[k])
@@ -131,7 +127,15 @@ def exercise(profile, video, small):
             # Exercise the 64K code path without claiming to emulate a II+ bus.
             p.m.write("main", p.addr["has_aux"], b"\0")
         for i, program in enumerate(DEFAULT, 1):
-            p.verify(i, program, small)
+            if small and program[3]:
+                p.key(str(i))
+                p.stop("need_aux")
+                p.stop("error")
+                p.m.run(steps=2000)
+                p.key("\r")
+                p.stop("menu_wait")
+            else:
+                p.verify(i, program)
         p.controls()
     finally:
         p.m.close()
@@ -158,7 +162,7 @@ def fixtures():
         names = [f"TEST{i}.{j}" for j in range(banks)]
         files.update(zip(names, streams, strict=True))
         programs.append((f"TEST {mode.upper()} {selector}", mode, names[0],
-                         names[1] if banks == 2 else "", ""))
+                         names[1] if banks == 2 else ""))
     return programs, files
 
 

@@ -1,10 +1,9 @@
 # GSLA Play for Appletini
 
 Mount [GSLA.hdv](GSLA.hdv) as the first SmartPort disk and boot it.
-The 2 MiB ProDOS 2.4.3 image starts `GSLA.SYSTEM`. For the full set of
-modes, use the Appletini video output and a 128K //e or ONE//e. On a II
-or II+ turn on virtual TransWarp for the //e memory map. Select 33 MHz
-or TURBO for the large clips. The player leaves CPU speed alone.
+The 2 MiB ProDOS 2.4.3 disk starts `GSLA.SYSTEM`. Each key plays the same
+streams on every machine. Choose a clip that your display supports.
+The player leaves the CPU speed alone.
 
 | Key | Animation | Appletini mode | Source |
 | --- | --- | --- | --- |
@@ -31,9 +30,9 @@ graphics or pairs that lack the SHR4 marker.
 This 6502 port follows Jason Andersen's
 [gslaplay decoder](https://github.com/dwsJason/gslaplay/blob/9a8848f4159c4ae7a525c73713e8234eb034c339/asm/play.s)
 and [GSLA v0 format](https://github.com/dwsJason/gslaplay/tree/9a8848f4159c4ae7a525c73713e8234eb034c339).
-It runs under ProDOS 8. No GS/OS, 65816 instructions or RamWorks banks
-are required. The player takes over AUX memory and disconnects the ProDOS
-/RAM disk. Save anything there before running it.
+The decoder runs on a 6502 under ProDOS 8. The IIgs uses a 65816 block
+move for video memory. The player takes over AUX memory and disconnects
+the ProDOS /RAM disk. Save anything there before running it.
 
 * Main $A000-$B6FF holds the relocated program and menu. Two 1 KiB MLI
   buffers occupy $B700-$BEFF. ProDOS reads compressed data into two
@@ -60,22 +59,24 @@ are required. The player takes over AUX memory and disconnects the ProDOS
   high-ASCII A2Li followed by 1. Mode 2 requests page flip/merge. For
   lores the equivalent hole is $0878. The program keeps PAGE1 selected.
 
-### Other hosts
+### Video and memory
 
-A 64K II or II+ with a language card can use the disk without vTW.
-For SHR it keeps its dictionary in MAIN and repeats the changed bytes
-under RAMWRT for the Appletini capture hardware. Ring uses its first
-field, Vortex uses a 320x200 grayscale conversion and Tide uses a
-16-color SHR version. Orbit still uses both HGR pages. A new paired
-clip needs 128K unless you supply a single-stream alternative.
+Use Appletini video for SHR4 and A2Li. On a IIgs, these modes need
+Appletini firmware with extended IIgs rendering, such as F1.4.0dev45.
+Water and Got This use standard SHR. Ring and Vortex use both fields.
+Orbit uses both HGR pages, and Tide uses both pages in MAIN and AUX.
 
-The same binary detects the IIgs, saves NEWVIDEO and SHADOW, enables
-shadowing and selects linear AUX addressing before the first SHR write.
-It restores the video registers at the menu. The native GS video path in
-[Appletini firmware](https://github.com/hasseily/appletini-one/blob/78df9e4d5f86442cfd2ccb18f61f0c25c35a1b22/ps_sources/frontend/apple_cycle_renderer.c)
-bypasses the synthetic SHR4 and A2Li renderers. The GS uses the same
-single-field choices as above and displays the first HGR page of Orbit.
-A separate player or extra RAM alone cannot enable these display modes.
+Paired streams require separate MAIN and AUX memory. On an Apple II
+or II+ you can supply this with virtual TransWarp. With 64K, the player
+keeps the dictionary for a single SHR stream in MAIN and repeats changed
+bytes under RAMWRT for Appletini capture. Select 33 MHz or TURBO where
+available for large clips.
+
+On a IIgs the player saves NEWVIDEO and SHADOW, enables video shadowing
+and selects linear AUX addressing for SHR. It copies changed MAIN bytes
+at $6000-$9FFF directly to bank $E0 for the second SHR4 field. It also
+copies page 2 of lores to the slow video banks. The player restores the
+video registers at the menu.
 
 ## Build and add clips
 
@@ -93,10 +94,8 @@ The second command writes `build/custom.hdv`. Use `--output` to select
 another path. The JSON list accepts up to nine entries. Paths are relative
 to the JSON file. Each entry has a title, a mode and either `streams` (GSLA
 files in AUX, MAIN order for pairs) or `frames` (ordered raw pictures).
-An optional `native` filename selects a standard SHR GSLA of matching
-frame count on the IIgs and 64K machines. For raw frames, `ticks` sets
-how many video ticks each picture lasts. For example, to make a two-frame
-loop from raw images, put this in a JSON file alongside the images.
+For raw frames, `ticks` sets how many video ticks each picture lasts.
+To make a two-frame loop, put this JSON file alongside the images.
 
 ```json
 [
@@ -140,14 +139,13 @@ the repository emulator with one AUX bank and the bundled Apple and
 slot 7 ROMs.
 
 * The 33 MHz PAL and NTSC profiles and the `turbo-f122` PAL profile
-  each matched all 459 frame states against the Python decoder. The
-  1 MHz NTSC test checks the 64K fallback streams. Tests also cover
-  menu return, manual open, pause, step, loop restart, malformed streams
-  and extra display modes. They check for two refresh boundaries before
-  the next update of a paged picture.
-* In a host test, the Appletini C renderer read both banks at each
-  emulated PAL refresh. All 32 distinct Ring pictures and 15 distinct
-  Vortex pictures matched the reference renderer pixel for pixel.
-* Ring ran at 12.4 fps on a physical IIe with Appletini F1.4.0dev44,
-  33 MHz vTW and 50 Hz PAL. The SHR4 counter recorded 64 frames in
-  5.17 seconds.
+  each match all 459 frame states from the Python decoder. The 1 MHz
+  NTSC test covers single-stream playback and the AUX memory requirement
+  for paired streams. Tests also cover menu return, manual open, pause,
+  step, loop restart, malformed streams, extra display modes and the
+  two refresh boundaries between updates to a paged picture.
+* In GSSquared, the IIgs ROM boots the menu. Both video banks match
+  the reference decoder for paired clips. The checks cover the first
+  update of all six clips and the fifth update of Ring and Tide.
+* The F1.4.0dev45 IIgs renderer in the host test matches the reference
+  pixels for all 32 distinct Ring pictures and 15 Vortex pictures.

@@ -56,7 +56,7 @@ def orbit():
         yield bytes(raw)
 
 
-def tide(shr=False):
+def tide():
     """Double-hires sunset. Pack seven 4-bit colors into four 7-bit bytes."""
     background = Image.new("L", (140, 384))
     draw = ImageDraw.Draw(background)
@@ -93,18 +93,6 @@ def tide(shr=False):
         draw.polygon([(x+2, y-62), (x+2, y-6), (x+11, y-6)], 11)
         raw = bytearray(32768)
         pixels = screen.tobytes()
-        if shr:
-            # Standard SHR for the GS and the 64K path. Keep the same timing.
-            from struct import pack
-            palette = (0x000, 0x917, 0x23d, 0xb3f, 0x070, 0x888, 0x0ae, 0x9af,
-                       0x640, 0xf52, 0x888, 0xf8e, 0x4c0, 0xdc1, 0x5f8, 0xfff)
-            for y in range(200):
-                src = (y*384//200)*140
-                for x, c in enumerate(pixels[src:src+140]):
-                    raw[160*y+10+x] = c*17
-            raw[0x7e00:0x7e20] = pack("<16H", *palette)
-            yield bytes(raw)
-            continue
         for y in range(384):
             base = address(y) + (y%2)*8192
             for col in range(20):

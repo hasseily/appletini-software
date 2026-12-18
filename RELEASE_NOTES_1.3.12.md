@@ -12,9 +12,9 @@ Boot **[GSLA.hdv](https://github.com/hasseily/appletini-software/releases/downlo
 
 Press **Space** to pause or resume, **Right Arrow** to step one frame, or **Esc** to return to the menu.
 
-For the full set of display modes, use Appletini video with a 128K Apple IIe or ONE//e. On an Apple II or II+, enable virtual TransWarp. Choose 33 MHz or TURBO for the larger clips. The player also includes playback options for 64K machines and the IIgs.
+Each key plays the same streams on all machines. Use a display that supports the selected mode. Ring, Vortex and Tide need separate MAIN and AUX memory. On an Apple II or II+, enable virtual TransWarp for paired streams.
 
-Ring ran at 12.4 fps on a physical IIe with vTW at 33 MHz, 50 Hz PAL and Appletini firmware F1.4.0dev44. The [GSLA Play guide](https://github.com/hasseily/appletini-software/blob/1.3.12/demos/gslaplay/README.md) covers the other hosts and how to add clips.
+On a IIgs, Water and Got This use standard SHR. The other four clips need Appletini video with SHR4 and A2Li support for IIgs, such as firmware F1.4.0dev45. See the [GSLA Play guide](https://github.com/hasseily/appletini-software/blob/main/demos/gslaplay/README.md) for memory requirements and instructions for adding clips.
 
 ## BenchmarkeD
 

@@ -44,6 +44,7 @@ ctx_size = 26
 dirty = $7a                 ; shared by both fields, outside ctx
 use_aux = $7b
 original = $7c
+copy_from = $7e             ; first page to echo, or zero for hardware shadowing
 dst = $80
 after = $82
 dict = $84
@@ -97,6 +98,11 @@ start:
     jsr $fe1f
     bcs no_vbl
     inc gs
+    ; The IIgs reports blank with the opposite polarity to a //e.
+    lda #$30                ; BMI
+    sta wait_blank
+    lda #$10                ; BPL
+    sta wait_active
     lda $c035
     sta old_shadow
     lda $c029
@@ -306,7 +312,7 @@ menu_wait:
     sta ptr
     lda catalog+2,x
     sta ptr+1
-    ldy #48
+    ldy #32
 -   lda (ptr),y
     sta mode,y
     dey
@@ -330,7 +336,6 @@ open_name:
     bpl -
     ldx #0
     stx mode
-    stx native
     jsr name_input
     lda first
     beq cancel
@@ -390,8 +395,8 @@ prompt:
     !text "   SHR NAME        FIELD 2 IF PAIRED"
 prompt_end:
 
-; A catalog record holds the video mode followed by three ProDOS names.
-; Optional field two is MAIN. Optional third name is a native GS rendition.
+; A catalog record holds the video mode followed by two ProDOS names.
+; The optional second stream supplies MAIN. Every host uses this same pair.
 play:
     ldx #loading_end-loading-1
 -   lda loading,x
@@ -405,25 +410,10 @@ play:
     sta paired
     sta mirror
     lda gs
-    bne setup_gs
-    lda has_aux
-    bne +
-    jmp try_native
-setup_gs:
-    lda old_shadow
-    and #$e1                ; enable HGR, HGR2, SHR and auxiliary HGR shadows
-    sta $c035
-try_native:
-    lda native
     beq +
-    ldx #15
--   lda native,x
-    sta first,x
-    dex
-    bpl -
-    lda #0
-    sta mode
-    sta second
+    lda old_shadow
+    and #$c0                ; enable text, HGR, SHR and auxiliary video shadows
+    sta $c035
 +   lda second
     beq single
     lda has_aux
@@ -467,9 +457,11 @@ large:
 ready:
     lda gs
     beq +
-    lda mode
-    bne +
-    lda #$41                ; linearize Mega II AUX before INIT, still in text
+    lda #1                  ; keep the normal AUX page layout for legacy modes
+    ldx mode
+    bne gs_layout
+    lda #$41                ; linearize Mega II AUX before decoding SHR
+gs_layout:
     sta $c029
 +   jsr initialize
     jsr select_video
@@ -599,6 +591,7 @@ wait_frame:
     ldx #0
     ldy #0
 -   bit $c019
+wait_blank:
     bpl +
     dex
     bne -
@@ -612,6 +605,7 @@ wait_frame:
     ldx #0
     ldy #0
 -   bit $c019
+wait_active:
     bmi +
     dex
     bne -
@@ -636,13 +630,11 @@ delay:
     bne -
 +   rts
 
-; The GS uses native video. Legacy page modes and paired SHR4 need a
-; stable shadow, as does progressive RGGB. Treat single SHR4 conservatively.
+; Paged modes and progressive RGGB need a stable shadow.
+; Use the same timing for all single-stream SHR4 clips.
 choose_pacing:
     lda #0
     sta settle
-    lda gs
-    bne +
     lda mode
     ora paired
     bne slow_video
@@ -664,14 +656,7 @@ slow_video:
 select_video:
     lda mode
     bne select_legacy
-    lda mirror
-    beq +
-    ; A 64K machine can show the first field, but cannot weave two.
-    sta $c005
-    lda #0
-    sta $9df8
-    sta $c004
-+   lda #$c1
+    lda #$c1
     sta $c029
     rts
 select_legacy:
@@ -1009,6 +994,25 @@ decode:
     lda #0
     sta dst
     sta use_aux
+    lda mirror
+    sta copy_from
+    lda gs
+    beq decode_base
+    ; GS shadowing covers both HGR pages and AUX SHR. MAIN above HGR2
+    ; and text page 2 on ROM 01 need explicit slow-bank writes.
+    lda mode
+    cmp #4
+    bcc +
+    lda #$08
+    bne slow_range
++   lda mode
+    bne decode_base
+    lda field
+    beq decode_base
+    lda #$60
+slow_range:
+    sta copy_from
+decode_base:
     lda #$20
     ldx mode
     cpx #4
@@ -1065,7 +1069,7 @@ return_frame:
 broken:
     jmp invalid
 run:
-    lda mirror
+    lda copy_from
     beq +
     lda dst
     sta original
@@ -1200,10 +1204,28 @@ literal:
 written:
     lda #1
     sta dirty
-    lda mirror
-    bne +
+    lda copy_from
+    beq no_echo
+    cmp #1
+    beq echo_aux
+    ; Only the changed portion above the hardware shadow boundary.
+    cmp after+1
+    bcc copy_slow
+    bne no_echo
+    ldx after
+    beq no_echo
+copy_slow:
+    cmp original+1
+    bcc +
+    beq +
+    sta original+1
+    lda #0
+    sta original
++   jsr gs_copy_slow
+no_echo:
     jmp advance
-+   ; On a 64K Apple keep dictionary bytes in MAIN. The card still
+echo_aux:
+    ; On a 64K Apple keep dictionary bytes in MAIN. The card still
     ; observes RAMWRT, even on a ][+ motherboard without an MMU.
     lda original
     sta dict
@@ -1222,6 +1244,39 @@ written:
     jsr copy_part
     sta $c004
     jmp advance
+; The IIgs runs ProDOS 8 in emulation mode. MVN needs 16-bit X and Y.
+; Save DBR and restore emulation mode before returning to the decoder.
+!cpu 65816 {
+gs_copy_slow:
+    phb
+    clc
+    xce
+    rep #$30
+    !al
+    !rl
+    ldx original
+    txy
+    sec
+    lda after
+    sbc original
+    dec
+    sta part
+    lda use_aux
+    and #1
+    lsr
+    lda part
+    bcs +
+    !byte $54,$e0,$00       ; MVN $00 -> $E0
+    bra ++
++   !byte $54,$e1,$01       ; MVN $01 -> $E1
+++  sec
+    xce
+    !as
+    !rs
+    plb
+    rts
+}
+
 copy_part:
     ldx part+1
     ldy #0
@@ -1322,7 +1377,6 @@ saved: !fill ctx_size,0
 mode: !byte 0
 first: !fill 16,0
 second: !fill 16,0
-native: !fill 16,0
 online_params: !byte 2
 unit: !byte 0
     !word HEADER

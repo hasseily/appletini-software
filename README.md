@@ -53,7 +53,7 @@ pages: open `libtini/docs/index.html` in a browser.
   performance of House of the Rising Sun with SSI-263 singing.
 - [GSLA Play](demos/gslaplay/README.md) plays six animations from a bootable
   SmartPort disk on a 6502 or later. It supports paired SHR4 streams,
-  HGRi and DHGRi, with alternate playback on 64K machines and the IIgs.
+  HGRi and DHGRi. Every host plays the streams listed for the selected clip.
 - [FATDOG MAGIC](demos/fatdog_magic/README.md): a bootable 32 MB
   ProDOS gallery with an HGR folder menu and 32 images converted by FATDOG
   in Standard HGR and 20 in Brooks SHR-3200, plus the Appletini demo image formats. Use phosphor blur
