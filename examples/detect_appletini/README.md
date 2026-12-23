@@ -1,175 +1,153 @@
-# Detecting an Appletini from 6502 Assembly
+# Detecting Appletini ONE and ONE+ from 6502 assembly
 
-This document describes the supported way for Apple II host software (6502
-assembly, or any language that can make a SmartPort call) to determine whether
-it is running on a machine that contains an **Appletini** card.
+[`detect_appletini.a65`](detect_appletini.a65) uses SmartPort GETDIB to detect
+an Appletini in slot 7, then reads the board model from `$C7B8`. It matches
+the [developer reference](https://appletini.org/developers#detect).
+
+## Calling the routine
+
+Call `detect` with `JSR` and check carry before using the accumulator.
+
+| Carry | A | Result |
+|-------|---|--------|
+| Clear | `$10` | Appletini ONE |
+| Clear | `$11` | Appletini ONE+ |
+| Clear | `$00` | Appletini present, model unknown |
+| Set | Ignore | Detection failed or SmartPort is unavailable |
+
+**Firmware 1.4 preview.** The native CPU and Virtual TransWarp read the
+same model byte. Earlier firmware returns `$00` at `$C7B8`. The routine maps
+any unrecognized value to `$00` and leaves carry clear so software can still
+use features common to both models.
 
 ## Build
 
-From the appletini-software root, run:
+Run this command from the `appletini-software` root.
 
 ```powershell
 python examples/detect_appletini/tools/build.py
 ```
 
-The build uses ACME (`ACME_EXE` overrides its location) and writes
-`examples/detect_appletini/build/detect_appletini.bin`, loaded at `$0800`.
-It needs no firmware checkout.
-The binary keeps the original example behavior; it calls SmartPort GETDIB
-and is distinct from the demo launcher's read-only ROM fingerprint probe.
-[Migration provenance](migration.json) records the source paths and hashes.
+The build uses ACME (`ACME_EXE` overrides its location) and needs no
+firmware checkout. Load `examples/detect_appletini/build/detect_appletini.bin`
+at `$0800` and call it with `JSR $0800`. Reserve at least 32 bytes at `$0900`
+for the Device Information Block (DIB). If you include the source in a larger
+program, adjust the origin and buffer address to suit your memory layout.
 
-## TL;DR
+## When detection works
 
-Issue a **SmartPort `STATUS` call** with **status code `$03`** (GETDIB —
-"Return Device Information Block") to **unit `$00`** (the SmartPort *controller*)
-in **slot 7**. The returned Device Information Block contains an ASCII ID
-string. On an Appletini that string is **`Appletini SP`** (from the controller)
-or **`Appletini HD`** (from an individual device unit). Compare the first 9
-characters — **`Appletini`** — to identify the Appletini SmartPort firmware.
+Slot 7 presents the SmartPort ROM after the boot menu hands off. At power-up
+and after Ctrl-Reset, the boot menu identifies itself as a Disk II
+(`$C707` reads `$3C`). A reset hook can run before handoff. Applications
+loaded through SmartPort or Disk II run after it. With SuperSprite enabled,
+SmartPort is unavailable because SuperSprite takes over slot 7.
 
-## Why this is the right mechanism
+On the //e, `STA $C006` selects peripheral ROM. If your program needs to
+preserve the previous `INTCXROM` setting, save it before the call and restore
+it afterwards. The write is harmless on a II or II+.
 
-- **It's a standard, documented protocol call.** The DIB ID-string field exists
-  precisely to carry a vendor/device name. No soft-switch probing, no writable-
-  ROM tricks, no cross-slot games.
-- **The controller (unit 0) answers even with no disk images mounted.**
-  See `build_sp_status()` in [ps_sources/frontend/smartport_service.c](https://github.com/hasseily/appletini-one/blob/336282c669d20f89d66513066947a5ff599e3539/ps_sources/frontend/smartport_service.c):
-  ```c
-  if (unit == 0x00U) {                 /* Unit 0 = SmartPort controller. Always present. */
-      switch (status_code) {
-      case SP_STATUS_GETDIB: {
-          g_scratch[0] = smartport_present_count();
-          for (i = 0; i < 13; ++i) g_scratch[8 + i] = ID_STR_CTRL[i];  /* "Appletini SP" */
-          ...
-  ```
+## Slot 7 ROM checks
 
-The ID strings are defined in [ps_sources/frontend/smartport_service.c](https://github.com/hasseily/appletini-one/blob/336282c669d20f89d66513066947a5ff599e3539/ps_sources/frontend/smartport_service.c):
+The routine checks all four signature bytes and the ProDOS entry offset
+before calling SmartPort. A mismatch returns carry set without calling
+card code.
 
-```c
-static const char ID_STR_CTRL[13] = { 12, 'A','p','p','l','e','t','i','n','i',' ','S','P' };
-static const char ID_STR_DEV [13] = { 12, 'A','p','p','l','e','t','i','n','i',' ','H','D' };
-```
-
-## Important caveat: wait for the boot-menu handoff
-
-Slot 7 presents the SmartPort ROM only **after the Appletini boot menu hands off
-to it**. The state machine in [hdl/apple/boot_menu_card.sv](https://github.com/hasseily/appletini-one/blob/336282c669d20f89d66513066947a5ff599e3539/hdl/apple/boot_menu_card.sv):
-
-- On power-up and after **every Ctrl-Reset**, `slot7_mode_q` reverts to
-  `SLOT_MODE_BOOTMENU`. In this state slot 7 is the *boot-menu* card, which
-  advertises itself as a Disk II (`$C707` reads `$3C`) and will **not** answer a
-  SmartPort GETDIB.
-- It flips to `SLOT_MODE_SMARTPORT` only when `handoff_entry_read` fires (the
-  host fetching the boot entry point). After that it stays SmartPort until the
-  next reset. (Even a Disk II boot leaves SmartPort active in slot 7 — Disk II
-  just additionally activates slot 6.)
-
-SuperSprite also requires slot 7. Enabling SuperSprite gates SmartPort off, so
-GETDIB detection is unavailable in that configuration.
-
-For **normally-running application code** loaded through SmartPort or Disk II,
-the handoff has already happened. To be safe in any context (reset-vector hooks,
-etc.), the routine first
-verifies the SmartPort ROM signature is actually present in slot 7 and bails out
-cleanly if it is not (i.e. "Appletini not yet handed off" reads the same as "no
-Appletini").
-
-## Slot-7 SmartPort firmware facts used below
-
-| Address | Value | Meaning |
-|---------|-------|---------|
+| Address | Expected value | Meaning |
+|---------|----------------|---------|
 | `$C701` | `$20` | SmartPort/ProDOS signature |
 | `$C703` | `$00` | SmartPort/ProDOS signature |
 | `$C705` | `$03` | SmartPort/ProDOS signature |
-| `$C707` | `$00` | SmartPort device (`$3C` instead = boot-menu phase, *not ready*) |
-| `$C7FF` | `$0A` | ProDOS entry offset → ProDOS entry `$C70A` |
-| `$C70D` | —     | SmartPort dispatch entry (`= $C70A + 3`) |
+| `$C707` | `$00` | SmartPort ready |
+| `$C7FF` | `$0A` | ProDOS entry at `$C70A` |
 
-(From [hdl/apple/smartport_a2retronet_style_c700.mem](https://github.com/hasseily/appletini-one/blob/336282c669d20f89d66513066947a5ff599e3539/hdl/apple/smartport_a2retronet_style_c700.mem).)
+The SmartPort dispatch entry is three bytes past the ProDOS entry.
+This example checks for the [Appletini ROM layout](https://github.com/hasseily/appletini-one/blob/F1.3.11/hdl/apple/smartport_a2retronet_style_c700.mem)
+and calls `$C70D`. For other SmartPort cards, derive the entry from the byte
+at `$C7FF` by adding it to `$C700`, then adding three.
 
-## SmartPort STATUS / GETDIB call convention
+## SmartPort STATUS / GETDIB
 
-The Appletini slot-7 dispatch uses the standard inline-parameter SmartPort
-convention: `JSR` the dispatch address, then place the command byte and a
-pointer to the parameter list immediately after the `JSR`; the dispatcher skips
-them and returns past. Carry clear = success, carry set + A = error.
-
-The STATUS parameter list is:
+Both models return `Appletini SP` from unit `$00`, the controller, even
+with no disk images mounted. The example places the STATUS command byte
+(`$00`) and a two-byte pointer to the following parameter list immediately
+after `JSR $C70D`. The dispatcher returns past those three bytes with carry
+clear on success.
 
 | Offset | Bytes | Field |
 |--------|-------|-------|
-| 0 | 1 | parameter count (`$03`) |
-| 1 | 1 | unit number (`$00` = controller) |
-| 2 | 2 | status-list (result buffer) pointer |
-| 4 | 1 | status code (`$03` = GETDIB) |
+| 0 | 1 | Parameter count (`$03`) |
+| 1 | 1 | Controller unit (`$00`) |
+| 2 | 2 | Result buffer address (`$0900`) |
+| 4 | 1 | Status code (`$03` for GETDIB) |
 
-The **controller** DIB returned at the result buffer:
+The [controller DIB](https://github.com/hasseily/appletini-one/blob/F1.3.11/ps_sources/frontend/smartport_service.c)
+contains these fields.
 
 | Offset | Field |
 |--------|-------|
-| 0 | number of devices |
+| 0 | Number of device units |
 | 8 | ID string length (`$0C`) |
-| 9 … 20 | ID string text — `"Appletini SP"` |
-| 27, 28 | firmware version major, minor |
+| 9-20 | ID string (`Appletini SP`) |
+| 27, 28 | Major and minor version |
 
-(A *device* GETDIB — unit `$01`+ — instead puts the length at offset 4 and the
-text `"Appletini HD"` at offset 5.)
+The version bytes report 1.0 in both F1.3.11 and the F1.4 preview. They
+cannot tell you whether the model byte is available. Device units (`$01`
+and up) return the length at offset 4 and `Appletini HD` at offset 5.
+
+The routine compares the first nine characters of the controller ID with
+`Appletini` in low ASCII. It reads `$C7B8` only after a successful call and
+a matching ID. A failed call or a different ID returns carry set.
 
 ## Complete sample (ACME syntax)
 
-A ready-to-assemble copy lives at [`detect_appletini.a65`](detect_appletini.a65).
-
 ```asm
-; detect_appletini.a65 — detect an Appletini from 6502 assembly.
-;
-; Method: the Appletini emulates a SmartPort controller hard-wired to slot 7
-; that cannot be disabled or relocated. Issue a SmartPort STATUS call with
-; status code $03 (GETDIB) to unit 0 (the controller); the returned Device
-; Information Block ID string is "Appletini SP".
-;
-; Returns:  carry CLEAR  -> Appletini present (falls through to `found`)
-;           carry SET    -> not present / slot 7 not yet handed off to SmartPort
-;
-; Assemble:  acme -f plain -o build/detect_appletini.bin detect_appletini.a65
+; detect_appletini.a65 -- detect an Appletini from 6502 assembly.
+; Returns:  carry CLEAR -> Appletini present, A = $10 ONE, $11 ONE+, $00 unknown
+;           carry SET   -> not present / slot 7 not yet handed off
+; Assemble: acme -o detect_appletini detect_appletini.a65
 
 !cpu 6502
 * = $0800
 
 SLOT        = 7
 ROM         = $C000 + (SLOT * $100)   ; $C700  slot-7 ROM
+SIG1        = ROM + $01               ; $C701  -> $20 on a SmartPort card
+SIG3        = ROM + $03               ; $C703  -> $00 on a SmartPort card
 SIG5        = ROM + $05               ; $C705  -> $03 on a SmartPort card
 SIG7        = ROM + $07               ; $C707  -> $00 on a SmartPort card
-SP_ENTRY    = ROM + $0D               ; $C70D  SmartPort dispatch (= ProDOS entry + 3)
+SP_ENTRY    = ROM + $0D               ; $C70D  SmartPort dispatch
+MODEL       = ROM + $B8               ; $C7B8  board ID (firmware 1.4)
 
-SETSLOTCXROM = $C006                  ; IIe: make peripheral-card ROM visible in $Cx00
+SETSLOTCXROM = $C006                  ; IIe: map peripheral-card ROM at $Cx00
 
 buffer      = $0900                   ; DIB result buffer (>= 32 bytes)
 SIG_LEN     = 9                       ; compare just "Appletini"
 
-; ===================================================================
 detect
-                ; On a IIe, ensure slot ROM (not internal Cx ROM) is mapped so
-                ; both the signature read and the dispatch call hit the card.
-                sta SETSLOTCXROM        ; write-only soft switch; value irrelevant
+                sta SETSLOTCXROM        ; harmless on a II/II+
 
-                ; --- 1. Is slot 7 currently presenting the SmartPort ROM? ----
-                ; During the boot-menu phase $C707 reads $3C, so this guard
-                ; cleanly rejects "Appletini present but not yet handed off".
+                ; 1. Is slot 7 presenting the SmartPort ROM yet?
+                lda SIG1
+                cmp #$20
+                bne not_present
+                lda SIG3
+                bne not_present
                 lda SIG5
                 cmp #$03
                 bne not_present
                 lda SIG7
                 bne not_present         ; must be $00
+                lda ROM + $FF
+                cmp #$0A                ; dispatch must be at $C70D
+                bne not_present
 
-                ; --- 2. SmartPort STATUS / GETDIB to unit 0 (controller) -----
+                ; 2. SmartPort STATUS / GETDIB to unit 0 (controller)
                 jsr SP_ENTRY
                 !byte $00               ; CMD = STATUS
                 !word params
                 bcs not_present         ; carry set -> call failed
 
-                ; --- 3. Compare controller ID string to "Appletini" ----------
-                ; Controller DIB: buffer+8 = length ($0C), buffer+9.. = text.
+                ; 3. Compare the controller ID string to "Appletini"
                 ldx #0
 cmp_loop
                 lda buffer + 9, x
@@ -179,15 +157,21 @@ cmp_loop
                 cpx #SIG_LEN
                 bne cmp_loop
 
+                ; 4. Read the model only after confirming Appletini.
+                lda MODEL
+                cmp #$10                ; ONE
+                beq found
+                cmp #$11                ; ONE+
+                beq found
+                lda #$00                ; Appletini, model unknown
 found
                 clc                     ; carry clear = Appletini detected
-                rts                     ; <-- your code: it's an Appletini
+                rts
 
 not_present
                 sec                     ; carry set = not detected / not ready
                 rts
 
-; ---- SmartPort STATUS parameter list -------------------------------
 params
                 !byte $03               ; parameter count
                 !byte $00               ; unit 0 = SmartPort controller
@@ -195,24 +179,7 @@ params
                 !byte $03               ; status code $03 = GETDIB
 
 sig_text
-                !text "Appletini"       ; plain low ASCII, matches firmware
+                !text "Appletini"       ; plain low ASCII, as the firmware emits it
 ```
 
-### Notes / portability
-
-- **High vs low ASCII.** The firmware emits the name in plain low ASCII
-  (`'A' = $41`), so compare against `!text "Appletini"` (which ACME emits as
-  `$41 …`). Do **not** set the high bit on the comparison string.
-- **Deriving the dispatch address portably.** This sample hard-codes
-  `SP_ENTRY = $C70D`, which is correct for the current Appletini firmware
-  (`$C7FF = $0A` → ProDOS entry `$C70A`, SmartPort entry `+3`). For maximum
-  portability across SmartPort cards, read `$C7FF`, form the ProDOS entry
-  `$C700 | ($C7FF)`, and call that address `+3`.
-- **Controller vs device.** Using unit 0 is preferred for "is the card here at
-  all", because the controller always responds regardless of mounted images.
-  If you instead GETDIB a device unit (`$01`+), the text is `"Appletini HD"` and
-  starts at `buffer+5`.
-- **`SETSLOTCXROM`.** The `sta $C006` line is only meaningful on the //e family
-  (it banks in peripheral-card ROM). It is harmless on a II/II+. If your code
-  must preserve the prior `INTCXROM`/`SLOTCXROM` state, save it and restore it
-  after the call.
+[Migration provenance](migration.json) records the original source paths and hashes.
