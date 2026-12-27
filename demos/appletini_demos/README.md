@@ -17,6 +17,10 @@ It shows **Appletini ONE** for `$10` and **Appletini ONE+** for `$11`.
 Older firmware, including F1.4.0dev21, leaves that byte at zero.
 The menu shows **Appletini detected** for zero or an unknown revision.
 
+Choose **7 Web Browser** to run [TINIBROWSER](appletini_webserver/README_TINIBROWSER.md).
+You can also boot [TINIBROWSER.po](appletini_webserver/TINIBROWSER.po)
+on its own. Both disks contain the same browser and network overlay.
+
 In **New Image Modes**, press **Escape** to return to the demo menu.
 The viewer reloads BASIC.SYSTEM to run STARTUP. If that fails, ProDOS
 opens the system selector.
@@ -46,6 +50,7 @@ commands work on Linux and macOS, where the network apps build with
 `appletini_webserver/build.sh` instead of `build.bat`):
 
 ```powershell
+python demos/appletini_demos/appletini_webserver/build_tinibrowser.py
 python demos/appletini_demos/tools/build_appletini_demo_disk.py
 python demos/appletini_demos/tools/test_demo_disk.py
 python demos/appletini_demos/tools/test_demo_disk.py --disk demos/appletini_demos/build/Appletini_Demos.po

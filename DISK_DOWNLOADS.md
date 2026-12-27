@@ -5,6 +5,16 @@ The [download catalog](README.md#disk-images) links the ready-to-use files.
 utility and ProDOS media. Hashes describe the committed bytes, including ZIP
 packaging; they do not establish hardware compatibility.
 
+## TINIBROWSER
+
+The [standalone disk](demos/appletini_demos/appletini_webserver/TINIBROWSER.po)
+and [demo disk](demos/appletini_demos/Appletini_Demos.zip) contain matching
+`BROWSER.SYSTEM`, `TINI.WEB` and `TINI.NET` files. The standalone disk boots
+through ProDOS in the development emulator. The 6502 tests follow home
+links with the original slot ROM and both ONE and ONE+ model bytes.
+They use a simulated HTTP service. See the [browser guide](demos/appletini_demos/appletini_webserver/README_TINIBROWSER.md)
+for test commands.
+
 ## Appletini GS/OS control panel v1.0d5
 
 [AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) matches the

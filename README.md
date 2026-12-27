@@ -2,6 +2,10 @@
 
 Apple II software and hardware demonstrations built to exercise Appletini.
 
+[Software 1.3.13](https://github.com/hasseily/appletini-software/releases/tag/1.3.13)
+includes TINIBROWSER for the ONE and ONE+ SmartPort ROMs and the
+[GS/OS control panel](utilities/gs_control_panel/README.md) for the ONE+.
+
 ## Development emulator
 
 [`appletini`](tools/appletini/README.md) runs the native W65C02S model without
@@ -43,6 +47,11 @@ pages: open `libtini/docs/index.html` in a browser.
 
 ## Demos
 
+- [TINIBROWSER](demos/appletini_demos/appletini_webserver/README_TINIBROWSER.md)
+  displays links, forms and pictures in 560 × 384 monochrome DHGRi.
+  Boot the standalone disk or choose **7 Web Browser** on Appletini Demos.
+  Use slot 7 SmartPort, Ethernet and 33 MHz or faster. Firmware F1.3.8dev7
+  or later supports page filtering and image conversion.
 - [ONEWWW](demos/onewww/README.md): a web browser for the Apple II+ and the
   Apple //e. The Appletini card lays out and draws each web page in true
   colour on its HDMI output; the Apple program sends the keys and the mouse.
@@ -106,6 +115,7 @@ DOOM GS uses the pinned upstream v1.5 reference image for its build.
 | Project | Image | Size | Boots |
 |---|---|---|---|
 | [GS/OS control panel](utilities/gs_control_panel/README.md) | [AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) | 800 KiB | Install with Finder on System 6 |
+| TINIBROWSER | [TINIBROWSER.po](demos/appletini_demos/appletini_webserver/TINIBROWSER.po) | 800 KiB | BROWSER.SYSTEM |
 | Appletini Demos | [Appletini_Demos.zip](demos/appletini_demos/Appletini_Demos.zip) | 32 MB extracted | BASIC.SYSTEM, STARTUP launcher |
 | GSLA Play | [GSLA.hdv](demos/gslaplay/GSLA.hdv) | 2 MiB | GSLA.SYSTEM |
 | FATDOG MAGIC | [FATDOG_MAGIC.po](demos/fatdog_magic/FATDOG_MAGIC.po) | 32 MB | MAGIC.SYSTEM |
@@ -130,6 +140,17 @@ download bytes; [download build notes](DISK_DOWNLOADS.md) record this build's ch
 Build outputs are copied or packaged at the download paths above; working
 build directories are ignored. The Bilestoad image contains the converted upstream game, which has
 no licence: check its rights before you redistribute that image.
+
+## GS/OS control panel
+
+On an Apple IIgs running System 6 with an Appletini ONE+, use firmware
+with settings service v2 (F1.4.0dev74 or later). Set slot 7 to **Your Card**
+and restart if you changed it. In Finder, copy **Appletini** from
+[AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) to
+`System/CDevs` on your startup disk to preserve its resource fork.
+Open **Apple menu → Control Panels → Appletini**.
+The [control panel guide](utilities/gs_control_panel/README.md) covers
+all 12 pages and explains which settings apply at the next boot.
 
 ## Music
 
