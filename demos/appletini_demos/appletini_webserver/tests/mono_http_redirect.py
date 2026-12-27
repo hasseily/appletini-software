@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 """Execute real 6502 HTTP/FIFO code against transient redirect descriptors."""
 from pathlib import Path
-import functools
 import json
 import shutil
 import subprocess
@@ -169,8 +168,6 @@ def main():
                     str(ROOT / "http_client" / "net.s"), str(ROOT / "mono_net_buffer.s")], check=True)
     symbols = mono_verify.labels(BUILD / "test.lbl")
     binary = (BUILD / "test.bin").read_bytes()
-    # Reuse one valid ROM fixture across cases; its CRC is still checked by CPU.
-    mono_verify.identity_rom = functools.lru_cache()(mono_verify.identity_rom)
     cases = []
     for code in (301, 302, 303, 307, 308):
         cases.append((str(code), [(2, code, 0), (2, 0, 0), (3, 200, 0)], True))

@@ -25,7 +25,10 @@ image decoders that ran on the 6502 are removed.
 - Ethernet enabled, with its network configuration set in the Appletini
   menu. For HTTPS: a writable FAT SD card and the RTC set to UTC.
 
-The local home page works without network access.
+The local home page works without network access. If it shows **No HTTP**,
+check that Appletini SmartPort is active in slot 7 and that the matching
+`TINI.NET` is on the disk. Follow a link to try detection again. If the
+browser reports **HTTP fault: restart browser**, quit and restart it.
 
 ## Run
 
@@ -141,8 +144,12 @@ Memory map:
   `$A000-$BFFF` (8 KiB) with fewer banks.
 - Pictures use AUX1 to AUX3 and AUX6 to AUX9, `$2000-$BFFF` each.
 
-After a FIFO timeout the gateway refuses further requests until the
-browser restarts; it can still restore the page and quit.
+Before using the private FIFO, the browser checks the slot 7 SmartPort
+signature, entry offset and Appletini `LINTXT` marker. It accepts different
+board IDs at `$C7B8` and different driver code. SmartPort STATUS `$82`
+must return the 64-byte `ATNH` version 1 descriptor with the required
+capabilities. After a FIFO timeout the gateway refuses further requests
+until the browser restarts. It can still restore the page and quit.
 
 ## Verify
 
@@ -150,21 +157,27 @@ Install `py65` and Pillow for the developer tests:
 
 ```powershell
 python -m pip install py65 Pillow
+$browserBuild = "demos/appletini_demos/appletini_webserver/build/tinibrowser"
+python demos/appletini_demos/appletini_webserver/tests/mono_probe.py
 python demos/appletini_demos/appletini_webserver/tests/mono_arm_images.py
 python demos/appletini_demos/appletini_webserver/tests/mono_inline.py
 python demos/appletini_demos/appletini_webserver/tests/mono_forms.py
 python demos/appletini_demos/appletini_webserver/tests/mono_verify.py
 python demos/appletini_demos/appletini_webserver/tests/mono_integration.py
 python demos/appletini_demos/appletini_webserver/tests/mono_anchors.py
-python demos/appletini_demos/appletini_webserver/tests/mono_features.py
-python demos/appletini_demos/appletini_webserver/tests/mono_downloads.py
+python demos/appletini_demos/appletini_webserver/tests/mono_features.py --build $browserBuild
+python demos/appletini_demos/appletini_webserver/tests/mono_downloads.py --build $browserBuild
 python demos/appletini_demos/appletini_webserver/tests/mono_http_redirect.py
-python demos/appletini_demos/appletini_webserver/tests/mono_http_faults.py
-python demos/appletini_demos/appletini_webserver/tests/mono_home.py
-python demos/appletini_demos/appletini_webserver/tests/mono_html.py
+python demos/appletini_demos/appletini_webserver/tests/mono_http_faults.py --build $browserBuild
+python demos/appletini_demos/appletini_webserver/tests/mono_home.py --build $browserBuild
+python demos/appletini_demos/appletini_webserver/tests/mono_html.py --build $browserBuild
 python demos/appletini_demos/appletini_webserver/tests/mono_gfx_verify.py
 python demos/appletini_demos/appletini_webserver/tests/mono_mouse_verify.py
 ```
+
+The probe test uses the demo disk's slot ROM fixture. To check another
+firmware build, pass `--slot7-rom` and the path to its
+`smartport_a2retronet_style_c700.mem`.
 
 The tests run the compiled 6502 program in py65 against a model of ProDOS
 and of the card. The model has the picture service; most tests feed raw

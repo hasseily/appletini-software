@@ -87,7 +87,13 @@ static uint8_t metadata(uint8_t source, char *out, uint16_t n, uint16_t cap)
 }
 uint8_t mono_http_probe(void)
 {
-    if (ti_net_probe(reply) != TI_OK) return 0;
+    ti_error e = ti_net_probe(reply);
+    failure = 0;
+    if (e != TI_OK) {
+        if (e == TI_E_BUSY) failure = "HTTP service busy";
+        if (e == TI_E_IO) failure = "HTTP fault: restart browser";
+        return 0;
+    }
     mono_http_images = ti_net_image_capable();
     mono_http_pages = ti_net_page_capable();
     return 1;

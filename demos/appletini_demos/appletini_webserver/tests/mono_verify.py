@@ -31,16 +31,10 @@ def labels(path):
     return result
 
 
-def identity_rom():
-    rom = bytearray(256)
-    rom[0], rom[1], rom[5] = 0xC9, 0x20, 3
-    prefix = binascii.crc_hqx(rom[:254], 0xFFFF)
-    for value in range(65536):
-        tail = value.to_bytes(2, "little")
-        if binascii.crc_hqx(tail, prefix) == 0x95D9:
-            rom[254:] = tail
-            return bytes(rom)
-    raise AssertionError("cannot make controller identity fixture")
+def identity_rom(path=ROOT.parent / "assets" / "smartport_a2retronet_style_c700.mem"):
+    rom = bytes.fromhex(path.read_text(encoding="ascii"))
+    assert len(rom) == 256, path
+    return rom
 
 
 def fixture_gif(width=112, height=48):
@@ -509,6 +503,8 @@ def main():
     assert not runner.memory.ramrd and not runner.memory.ramwrt and runner.memory.bank == 0, "AUX mapping leaked"
     disk = (out / "TINIBROWSER.po").read_bytes()
     assert extract(disk, "BROWSER.SYSTEM") == (out / "TINIBROWSER.bin").read_bytes()
+    for name in ("TINI.WEB", "TINI.NET"):
+        assert extract(disk, name) == runner.files[name]
     report = {"model": "py65 NMOS6502 + mocked ProDOS/native HTTP FIFO",
               "board_evidence": False, "instructions": runner.steps,
               "cpu_cycles": runner.cpu.processorCycles,

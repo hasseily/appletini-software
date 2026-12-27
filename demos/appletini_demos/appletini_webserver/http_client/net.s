@@ -7,7 +7,7 @@
 .export _ti_net_poisoned
 .segment "BSS"
 _ti_net_poisoned: .res 1
-.export _ti_net_ready, _ti_net_rom_crc
+.export _ti_net_ready, _ti_net_rom_matches
 .segment "BSS"
 _ti_net_ready: .res 1
 .segment "BSS"
@@ -44,34 +44,30 @@ _ti_net_unlock:
     pha
     plp
     rts
-; CRC-16/CCITT-FALSE over the selected slot ROM. Caller owns the C8 lock.
-_ti_net_rom_crc:
-    lda #$FF
-    sta left
-    sta left+1
-    ldy #0
-crc_byte:
+; Caller owns the C8 lock. Require SmartPort, its entry offset and the
+; Appletini LINTXT marker before touching the private FIFO. The board ID
+; at $C7B8 and the driver code vary. STATUS $82 checks the NET ABI.
+rom_offsets:
+    .byte $01,$03,$05,$07,$FF,$B0,$B1,$B2,$B3,$B4,$B5
+rom_values:
+    .byte $20,$00,$03,$00,$0A,"LINTXT"
+rom_count = * - rom_values
+.assert rom_count = rom_values - rom_offsets, error, "slot signature size"
+_ti_net_rom_matches:
+    ldx #rom_count-1
+check_byte:
+    ldy rom_offsets,x
     lda $C700,y
-    eor left+1
-    sta left+1
-    ldx #8
-crc_bit:
-    asl left
-    rol left+1
-    bcc crc_next
-    lda left
-    eor #$21
-    sta left
-    lda left+1
-    eor #$10
-    sta left+1
-crc_next:
+    cmp rom_values,x
+    bne mismatch
     dex
-    bne crc_bit
-    iny
-    bne crc_byte
-    lda left
-    ldx left+1
+    bpl check_byte
+    inx
+    lda #1
+    rts
+mismatch:
+    lda #0
+    tax
     rts
 _ti_net_exchange:
     jsr _ti_net_lock

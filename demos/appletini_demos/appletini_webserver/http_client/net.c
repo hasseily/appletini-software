@@ -21,7 +21,7 @@ extern uint8_t ti_transfer_start;
 void ti_net_exchange(void);
 void ti_net_lock(void);
 void ti_net_unlock(void);
-uint16_t ti_net_rom_crc(void);
+uint8_t ti_net_rom_matches(void);
 static uint16_t get16(const uint8_t *p) {return p[0]|((uint16_t)p[1]<<8);}
 static uint32_t get32(const uint8_t *p) {return get16(p)|((uint32_t)get16(p+2)<<16);}
 static void put16(uint8_t *p,uint16_t n) {p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8);}
@@ -57,15 +57,15 @@ static ti_error descriptor(uint8_t *p)
 }
 ti_error ti_net_probe(void *reply)
 {
-    uint16_t crc;
+    uint8_t matches;
     ti_error e;
     if(!writable(reply,64))return TI_E_ARGUMENT;
     if(ti_net_poisoned)return TI_E_IO;
     ready=0;via_hz=0;
     ti_net_lock();
-    crc=ti_net_rom_crc();
+    matches=ti_net_rom_matches();
     ti_net_unlock();
-    if(crc!=0x95D9)return TI_E_UNAVAILABLE;
+    if(!matches)return TI_E_UNAVAILABLE;
     e=descriptor(reply);
     if(!e){generation=((uint8_t *)reply)[7];ready=1;}
     return e;

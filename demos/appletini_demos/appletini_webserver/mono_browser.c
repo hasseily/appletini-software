@@ -423,9 +423,12 @@ static void load(uint8_t remember)
         mono_document_reset();mono_document_pending=0;
         mono_document_append((const uint8_t *)demo,sizeof(demo)-1);
         result=MONO_HTTP_BODY;
-    } else if(!have_network) {
-        mono_document_pending=0;status("HTTP/S firmware required");mono_gfx_commit();return;
-    } else result=mono_net_page(target,URL_CAP,mono_document_append,mono_document_capacity);
+    } else {
+        /* A busy card or a missing NET overlay can clear after startup.
+         * Retry discovery only on navigation, before starting a request. */
+        if(!have_network) have_network=mono_net_probe();
+        result=have_network?mono_net_page(target,URL_CAP,mono_document_append,mono_document_capacity):0;
+    }
     if(result!=MONO_HTTP_BODY && mono_document_pending) {
         mono_document_pending=0;status(mono_net_error());mono_gfx_commit();return;
     }
