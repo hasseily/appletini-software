@@ -105,6 +105,7 @@ DOOM GS uses the pinned upstream v1.5 reference image for its build.
 
 | Project | Image | Size | Boots |
 |---|---|---|---|
+| [GS/OS control panel](utilities/gs_control_panel/README.md) | [AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) | 800 KiB | Install with Finder on System 6 |
 | Appletini Demos | [Appletini_Demos.zip](demos/appletini_demos/Appletini_Demos.zip) | 32 MB extracted | BASIC.SYSTEM, STARTUP launcher |
 | GSLA Play | [GSLA.hdv](demos/gslaplay/GSLA.hdv) | 2 MiB | GSLA.SYSTEM |
 | FATDOG MAGIC | [FATDOG_MAGIC.po](demos/fatdog_magic/FATDOG_MAGIC.po) | 32 MB | MAGIC.SYSTEM |

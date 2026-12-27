@@ -1,0 +1,5 @@
+# Build results and the release disk.
+build/
+dist/
+# A GS/OS system disk for the emulator test. It holds Apple software.
+build-inputs/

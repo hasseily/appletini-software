@@ -5,6 +5,14 @@ The [download catalog](README.md#disk-images) links the ready-to-use files.
 utility and ProDOS media. Hashes describe the committed bytes, including ZIP
 packaging; they do not establish hardware compatibility.
 
+## Appletini GS/OS control panel v1.0d5
+
+[AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) matches the
+production disk in the control panel's local dist folder. The disk checks
+cover the ProDOS file, both forks, the icon and the settings table.
+The demo passed 62 checks in GSSquared with a simulated settings service.
+See the [installation instructions](utilities/gs_control_panel/README.md).
+
 ## Built on 2026-10-22
 
 | Download | Build output | Checks performed |
