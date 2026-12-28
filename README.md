@@ -2,9 +2,10 @@
 
 Apple II software and hardware demonstrations built to exercise Appletini.
 
-[Software 1.3.13](https://github.com/hasseily/appletini-software/releases/tag/1.3.13)
-includes TINIBROWSER for the ONE and ONE+ SmartPort ROMs and the
-[GS/OS control panel](utilities/gs_control_panel/README.md) for the ONE+.
+[Software 1.3.14](https://github.com/hasseily/appletini-software/releases/tag/1.3.14)
+adds the [Apple II DeskTop control panel](utilities/a2d_control_panel/README.md)
+for ONE and ONE+. The [GS/OS panel](utilities/gs_control_panel/README.md)
+for the IIgs ships on a separate disk.
 
 ## Development emulator
 
@@ -114,6 +115,7 @@ DOOM GS uses the pinned upstream v1.5 reference image for its build.
 
 | Project | Image | Size | Boots |
 |---|---|---|---|
+| [Apple II DeskTop control panel](utilities/a2d_control_panel/README.md) | [AppletiniA2D.po](utilities/a2d_control_panel/AppletiniA2D.po) | 140 KiB | Install in `Apple.Menu/Control.Panels` |
 | [GS/OS control panel](utilities/gs_control_panel/README.md) | [AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) | 800 KiB | Install with Finder on System 6 |
 | TINIBROWSER | [TINIBROWSER.po](demos/appletini_demos/appletini_webserver/TINIBROWSER.po) | 800 KiB | BROWSER.SYSTEM |
 | Appletini Demos | [Appletini_Demos.zip](demos/appletini_demos/Appletini_Demos.zip) | 32 MB extracted | BASIC.SYSTEM, STARTUP launcher |
@@ -140,6 +142,19 @@ download bytes; [download build notes](DISK_DOWNLOADS.md) record this build's ch
 Build outputs are copied or packaged at the download paths above; working
 build directories are ignored. The Bilestoad image contains the converted upstream game, which has
 no licence: check its rights before you redistribute that image.
+
+## Apple II DeskTop control panel
+
+Use Appletini SmartPort in slot 7. On a //e with ONE or ONE+ or on
+standalone ONE//e, use firmware F1.4.0dev79 or later. On a IIgs with
+ONE+, use F1.4.0dev74 or later and set slot 7 to **Your Card**.
+
+In DeskTop, copy **Appletini** from
+[AppletiniA2D.po](utilities/a2d_control_panel/AppletiniA2D.po) into
+`Apple.Menu/Control.Panels` in your DeskTop folder. Restart DeskTop and
+choose **Apple menu → Control Panels → Appletini**. The
+[DeskTop panel guide](utilities/a2d_control_panel/README.md) covers all
+13 pages, keyboard shortcuts and the 15-second resolution trial.
 
 ## GS/OS control panel
 

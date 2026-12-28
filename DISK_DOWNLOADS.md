@@ -15,6 +15,18 @@ links with the original slot ROM and both ONE and ONE+ model bytes.
 They use a simulated HTTP service. See the [browser guide](demos/appletini_demos/appletini_webserver/README_TINIBROWSER.md)
 for test commands.
 
+## Appletini control panel for Apple II DeskTop
+
+[AppletiniA2D.po](utilities/a2d_control_panel/AppletiniA2D.po) matches
+the rebuilt 140 KiB ProDOS disk. The checks cover the volume bitmap,
+accessory type `$F1/$0642`, both memory segments and all 72 settings
+keys and edit permissions across hosts. The [MAME tests](utilities/a2d_control_panel/tests/README.md)
+install the accessory on a copy of stock DeskTop 1.6 build `26439e44`.
+All four cases passed on an enhanced //e with a simulated SmartPort
+service, including IIgs replies, keyboard and mouse edits, refresh
+and resolution rollback. Physical card tests are pending.
+See the [installation instructions](utilities/a2d_control_panel/README.md).
+
 ## Appletini GS/OS control panel v1.0d5
 
 [AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) matches the
