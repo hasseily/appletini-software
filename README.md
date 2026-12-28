@@ -2,7 +2,7 @@
 
 Apple II software and hardware demonstrations built to exercise Appletini.
 
-[Software 1.3.14](https://github.com/hasseily/appletini-software/releases/tag/1.3.14)
+[Software 1.4.0](https://github.com/hasseily/appletini-software/releases/tag/1.4.0)
 adds the [Apple II DeskTop control panel](utilities/a2d_control_panel/README.md)
 for ONE and ONE+. The [GS/OS panel](utilities/gs_control_panel/README.md)
 for the IIgs ships on a separate disk.

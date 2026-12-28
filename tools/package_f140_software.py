@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Package Software 1.3.14 from local files without publishing.
+"""Package Software 1.4.0 from local files without publishing.
 
 Put the previous release assets and SHA256SUMS.txt in releases/1.3.13.
 Run from the repository root at the release commit.
-    python tools/package_f1314_software.py
+    python tools/package_f140_software.py
 """
 import argparse
 import hashlib
@@ -36,7 +36,7 @@ def checksums(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, default=ROOT / "releases/1.3.13")
-    parser.add_argument("--output", type=Path, default=ROOT / "releases/1.3.14")
+    parser.add_argument("--output", type=Path, default=ROOT / "releases/1.4.0")
     args = parser.parse_args()
     out = args.output.resolve()
     if out == args.previous.resolve():
@@ -70,7 +70,7 @@ def main():
 
     sums = "".join(f"{record['sha256']}  {name}\n" for name, record in sorted(records.items()))
     save("SHA256SUMS.txt", sums.encode("ascii"))
-    manifest = {"release": "Software 1.3.14", "head_commit": head, "assets": records}
+    manifest = {"release": "Software 1.4.0", "head_commit": head, "assets": records}
     (out / "RELEASE_MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"{out}  {len(records)} assets including checksums  {head}")
 

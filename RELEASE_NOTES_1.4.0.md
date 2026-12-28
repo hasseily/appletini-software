@@ -1,8 +1,8 @@
-# Appletini Software 1.3.14
+# Appletini Software 1.4.0
 
 ## Appletini control panel for Apple II DeskTop
 
-[AppletiniA2D.po](https://github.com/hasseily/appletini-software/releases/download/1.3.14/AppletiniA2D.po)
+[AppletiniA2D.po](https://github.com/hasseily/appletini-software/releases/download/1.4.0/AppletiniA2D.po)
 adds an **Appletini** desk accessory to an existing Apple II DeskTop
 installation. Its 13 pages cover display, CPU speed, slots, sound,
 gamepads and startup. The panel reads up to 69 settings on a //e or
@@ -19,18 +19,18 @@ This software release does not include firmware.
 2. Copy **Appletini** to `Apple.Menu/Control.Panels` in your DeskTop folder.
 3. Restart DeskTop and choose **Apple menu → Control Panels → Appletini**.
 
-See the [DeskTop panel guide](https://github.com/hasseily/appletini-software/blob/1.3.14/utilities/a2d_control_panel/README.md)
+See the [DeskTop panel guide](https://github.com/hasseily/appletini-software/blob/1.4.0/utilities/a2d_control_panel/README.md)
 for keyboard controls, settings and troubleshooting. We tested the install
 in MAME on an enhanced //e with stock DeskTop 1.6 build `26439e44` and
 simulated //e and IIgs settings replies. Physical card tests are pending.
 
 ## GS/OS System 6
 
-The [GS/OS panel](https://github.com/hasseily/appletini-software/blob/1.3.14/utilities/gs_control_panel/README.md)
+The [GS/OS panel](https://github.com/hasseily/appletini-software/blob/1.4.0/utilities/gs_control_panel/README.md)
 remains at v1.0d5. Use Finder to copy **Appletini** from
-[AppletiniCP.po](https://github.com/hasseily/appletini-software/releases/download/1.3.14/AppletiniCP.po)
+[AppletiniCP.po](https://github.com/hasseily/appletini-software/releases/download/1.4.0/AppletiniCP.po)
 to `System/CDevs` on your System 6 startup disk.
 
 All 20 downloads from Software 1.3.13 remain unchanged.
-Use [SHA256SUMS.txt](https://github.com/hasseily/appletini-software/releases/download/1.3.14/SHA256SUMS.txt)
+Use [SHA256SUMS.txt](https://github.com/hasseily/appletini-software/releases/download/1.4.0/SHA256SUMS.txt)
 to verify the downloads. The software, artwork and disk images retain their respective licenses.
