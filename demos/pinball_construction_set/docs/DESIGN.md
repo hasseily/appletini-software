@@ -303,10 +303,17 @@ default of a new table is speed 4.
 
 ## 9. Input
 
-Editor: the mouse (absolute; the card is clamped to the screen minus the
-cursor size) with the left button as the button; the arrow keys move the
-cursor by 1 pixel (4 with shift) and Space is the button for keyboard-only
-use; paddles are read as a rate controller if no mouse card is present.
+The editor clamps the mouse to X 0..319 and Y 0..199. The left mouse
+button or Space selects. Arrow keys move the cursor by one pixel per
+frame, then four after 15 frames. Without a mouse card, paddles control
+the cursor speed.
+
+Reading X low on the slot 2 card samples both axes. On F1.4.0dev46 and
+later, the card applies both coordinates when the program writes Y high.
+Initialization, direct cursor placement and arrow keys all write X low,
+X high, Y low and finally zero to Y high (`$C0A4`). This keeps the card
+in step with the cursor when the user switches back to the mouse.
+
 Play: Open Apple / `Z` / left mouse button = left flipper, Closed Apple /
 `/` / right mouse button = right flipper, Space (or the down arrow) held =
 pull the plunger (the charge grows 4 a frame to 255), released = launch at

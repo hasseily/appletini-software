@@ -43,19 +43,19 @@
 ; Bus cost (every $C0xx access is a 1 MHz bus cycle under the vTW):
 ; input_frame reads $C000 and $C010 (2: the strobe read and either the
 ; strobe clear or the "any key down" read), $C061/$C062 (2), then with a
-; card its X lo, X hi, Y lo and buttons (4; Y hi is never needed, the card
-; clamps Y to 0..199) -- or, on a frame where a held arrow key moves the
-; cursor, the buttons only (1) and, after the move, X lo, X hi, Y lo
-; written back (3): exactly 8 with a mouse, 4 without. Without a mouse,
+; card its X lo, X hi, Y lo and buttons (4, since Y is in 0..199).
+; An arrow key frame reads only the buttons (1) and writes both axes (4).
+; That makes 8 accesses for mouse motion, 9 for arrows with a mouse card
+; and 4 without a mouse or paddles. Without a mouse,
 ; each usable paddle axis is polled on alternate frames as Bosconian's
 ; input.s does: one $C070 trigger and one read per poll, about 11 us
 ; apart, at most JOY_CAP polls; an axis whose timer never expires within
 ; the cap at calibration is switched off, so a machine with neither mouse
 ; nor paddles pays for the calibration once and nothing per frame.
 ;
-; The card (appletini-one/hdl/apple/mouse_card.sv): X/Y update only from
-; the PS's commits and only while mode bit 0 is set; position writes store
-; raw values (the PS adds its next delta to what it reads back); the home
+; The card (appletini-one/hdl/apple/mouse_card.sv) samples both axes on
+; an X lo read and applies both on a Y hi write. With mode bit 0 set,
+; USB motion adds to the committed position. The home
 ; command goes to the clamp minimum, so the screen centre is written
 ; directly. A mode write leaves the status and IRQ latches alone (only
 ; the ACK register clears them), so input_init acknowledges whatever a
@@ -193,13 +193,7 @@ input_init:
         stz     MOUSE_MAXHI
         lda     #CMD_CLAMP
         sta     MOUSE_CMD
-        lda     #<CENTRE_X
-        sta     MOUSE_XLO
-        lda     #>CENTRE_X
-        sta     MOUSE_XHI
-        lda     #CENTRE_Y
-        sta     MOUSE_YLO
-        stz     MOUSE_YHI
+        jsr     card_set_pos
         lda     #1
         sta     have_mouse
         sta     MB_HAVEMOUSE
@@ -227,9 +221,7 @@ input_set_cursor:
         bne     card_set_pos
         rts
 
-; card_set_pos: the card's position from in_mx/in_my. Y hi is not written:
-; the card clamps Y to 0..199 on every commit, input_init wrote 0 and this
-; driver only ever writes y < 200, so it is 0 already.
+; Write the full position even though screen Y fits in one byte.
 card_set_pos:
         lda     in_mx
         sta     MOUSE_XLO
@@ -237,6 +229,7 @@ card_set_pos:
         sta     MOUSE_XHI
         lda     in_my
         sta     MOUSE_YLO
+        stz     MOUSE_YHI       ; commit both axes
         rts
 
 ; ---------------------------------------------------------------------------
@@ -293,9 +286,8 @@ input_frame:
 :       stx     dir_mask
 
         ; --- the card: 4 reads, or 1 while an arrow key is held ---
-        ; While the keys move the cursor the card's position is not
-        ; read: the frame writes it back after the move (3 writes), which
-        ; keeps the frame at 8 accesses and the card in step.
+        ; While the keys move the cursor, skip the position reads and
+        ; write the new position back after the move.
         stz     mouse_btn
         lda     have_mouse
         beq     @paddles
@@ -369,7 +361,7 @@ input_frame:
         jsr     move_cursor
         lda     have_mouse
         beq     @plunger
-        jsr     card_set_pos    ; 3 writes: the card follows the keys
+        jsr     card_set_pos    ; mouse motion resumes from the key position
 
         ; --- the plunger ---
 @plunger:

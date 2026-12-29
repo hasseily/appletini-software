@@ -13,8 +13,8 @@ joystick cursor, the speaker click sequencer, DOS 3.3 and the HGR pixel
 magnifier). `docs/DESIGN.md` is the contract; this file says what is there
 and how to build, run and test it.
 
-Status: builds, passes its unit tests (`make test`, 237 tests), builds the
-disk image, and runs in the project's py65 test machine: the title, the
+The port builds an 800 KB ProDOS disk and passes its test suite (`make test`).
+The project's py65 test machine runs the title, the
 editor with its tools, the parts kit, the wiring kit, the world settings,
 test play, the magnifier, the disk menu (load, save, catalog) under a
 modelled ProDOS, and the game shell. The current image awaits a hardware
@@ -123,7 +123,9 @@ wood and plastics. Painting an object with its own colour makes it black
 Editor: the mouse, its left button as the button. The arrow keys move the
 cursor one pixel per frame (four once a key has been held for more than
 15 frames) and Space is the button, so the editor works from the keyboard
-alone; without a mouse card the paddles move the cursor.
+alone. With a mouse card, releasing an arrow leaves the cursor where the
+key moved it. The next mouse movement starts there. Without a mouse card
+the paddles move the cursor.
 
 Play: Open Apple, `Z` or the left mouse button is the left flipper; Closed
 Apple, `/` or the right mouse button the right one. Space (or the down
@@ -246,7 +248,7 @@ python3 tests/test_render.py TestBlitSprite # one class
 | `test_assets.py` | the sprite generator: encoding, ids, regions, `PCS.SPR`, font, palette, against a fixture and the real art |
 | `test_render.py` | the renderer in the linked build through `tools/pcsdbg.py`: `fill_span` ends and clipping, `render_row`, `blit_sprite` clipping on four sides and odd x against the decoded sprite, `rd_mark` clamping, `merge_rects`, the cursor save-under round trip, `panel_fill` at odd edges, record ids, `DOMENU`, `CHARTO`/`PRINT` |
 | `test_tables.py` | `tools/make_tables.py` writes a valid table (records, downward first edges, parts on the table, the `PCS1`/`OVL1` chunks) and `table_normalise` resolves every L-record against `build/assets.inc` and the `RUN.S` templates |
-| `test_input.py` | the mouse card detection and set-up, clamps, arrow keys, buttons, flippers, the plunger, paddles, the `$C0xx` budget |
+| `test_input.py` | mouse detection and setup, position sampling and writes, clamps, switching between arrows and mouse, buttons, flippers, the plunger, paddles, the `$C0xx` budget |
 | `test_sound.py` | the Phasor driver: probe, effects, priorities, speech, mute |
 | `test_editor.py` | end to end through `tools/run_editor.py`: boot to the editor, a part dragged from the kit onto the table (and one dropped back deleted), the Play tool, the plunger launch, a flipper key, Esc back to the editor, the frame budget, the screenshots |
 | `test_magnify.py` | the magnifier: entry and exit, the window and its recentring, painting and erasing pixels in bank 1 and the tile map, the grid, edits surviving a part dragged over them |

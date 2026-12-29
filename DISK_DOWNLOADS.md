@@ -5,6 +5,21 @@ The [download catalog](README.md#disk-images) links the ready-to-use files.
 utility and ProDOS media. Hashes describe the committed bytes, including ZIP
 packaging; they do not establish hardware compatibility.
 
+## Pinball Construction Set
+
+[Appletini-PCS.hdv](demos/pinball_construction_set/dist/Appletini-PCS.hdv)
+updates `PCS.SYSTEM` to keep the mouse position in sync with the arrow
+keys. ProDOS, the sprites and all 12 tables match Software 1.4.0.
+Tests of the disk's executable in py65 covered all four arrows, key
+release, subsequent mouse motion and direct cursor placement with both
+immediate and staged mouse writes. XSim also replayed the old and new
+drivers' register accesses against the F1.4.0dev80 mouse logic. After
+three frames of Right, the old driver jumped back to X 160 on release.
+The new one kept X 163 and reached X 173 after a +10 mouse report.
+
+The [hardware sprite smear](demos/pinball_construction_set/docs/SPRITE_SMEAR_AUDIT.md)
+remains unresolved. The updated disk still needs a hardware test.
+
 ## TINIBROWSER
 
 The [standalone disk](demos/appletini_demos/appletini_webserver/TINIBROWSER.po)
@@ -63,8 +78,7 @@ what it covers.
 
 The published files are byte-for-byte copies of these build outputs. These
 checks did not include a new ROM-level boot or physical-board test. Existing
-download images were retained, including the user-validated Mockingboard disk
-and Pinball's build with its unresolved hardware sprite-smear report.
+download images were retained, including the user-validated Mockingboard disk.
 
 Rebuild FATDOG with Python 3, ACME, Java and AppleCommander:
 

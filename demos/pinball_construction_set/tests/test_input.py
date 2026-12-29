@@ -300,6 +300,51 @@ class InputTests(unittest.TestCase):
         r.init()
         self.assertEqual(r.mailbox(MB_HAVEMOUSE), 0)
 
+    # ---- mouse card register transactions ----
+    def test_position_commits_only_on_y_high(self):
+        r = self.rig()
+        card = r.card
+        for reg, value in [(R_XLO, 44), (R_XHI, 1), (R_YLO, 150)]:
+            card.write(reg, value)
+            self.assertEqual((card.x, card.y), (160, 100))
+        r.m.mouse_delta(7, -2)
+        self.assertEqual((card.x, card.y), (167, 98))
+        card.write(R_YHI, 0)
+        self.assertEqual((card.x, card.y), (300, 150))
+        r.m.mouse_delta(-1, 1)
+        self.assertEqual((card.x, card.y), (299, 151))
+        # A raw card write can set Y above the screen clamp.
+        card.write(R_XLO, 1)
+        card.write(R_XHI, 0)
+        card.write(R_YLO, 2)
+        card.write(R_YHI, 1)
+        self.assertEqual((card.x, card.y), (1, 258))
+
+    def test_x_low_samples_both_axes_across_motion(self):
+        r = self.rig()
+        card = r.card
+        card.write(R_CMD, card.CMD_DEFAULTS)
+        r.m.mouse_move(255, 511)
+        self.assertEqual(card.read(R_XLO), 255)
+        r.m.mouse_delta(1, 1)
+        self.assertEqual([card.read(reg) for reg in (R_XHI, R_YLO, R_YHI)],
+                         [0, 255, 1])
+        self.assertEqual([card.read(reg) for reg in (R_XLO, R_XHI, R_YLO, R_YHI)],
+                         [0, 1, 0, 2])
+
+    def test_clamp_bounds_take_effect_on_command(self):
+        r = self.rig()
+        card = r.card
+        card.write(R_CLAMPSEL, 0)
+        card.write(R_MAXLO, 80)
+        card.write(R_MAXHI, 0)
+        self.assertEqual((card.read(R_MAXLO), card.read(R_MAXHI)), (63, 1))
+        r.m.mouse_delta(5, 5)
+        self.assertEqual((card.x, card.y), (165, 105))
+        card.write(R_CMD, card.CMD_CLAMP)
+        self.assertEqual(card.clamp, [[0, 80], [0, 199]])
+        self.assertEqual((card.x, card.y), (80, 105))
+
     # ---- clamps ----
     def test_card_clamps_the_position(self):
         r = self.rig()
@@ -425,12 +470,11 @@ class InputTests(unittest.TestCase):
         r.frame()
         self.assertEqual(r.cursor, (161, 100))
         self.assertEqual((r.card.x, r.card.y), (161, 100))
-        # the keys own the cursor: the buttons are read, the position is
-        # written, and the frame stays at 8 accesses
+        # The keys own the cursor. Read buttons and commit the full position.
         self.assertEqual([(k, a - MOUSE_IO, v) for k, a, v in r.mouse_accesses()],
                          [("r", R_BTN, 0), ("w", R_XLO, 161), ("w", R_XHI, 0),
-                          ("w", R_YLO, 100)])
-        self.assertEqual(r.last_accesses, 8)
+                          ("w", R_YLO, 100), ("w", R_YHI, 0)])
+        self.assertEqual(r.last_accesses, 9)
         r.frame()
         self.assertEqual(r.cursor, (162, 100))
         # a mouse motion while the key is held is overridden by the keys
@@ -453,6 +497,23 @@ class InputTests(unittest.TestCase):
         r.frame()
         self.assertEqual(r.cursor, (172, 100))
         self.assertEqual(r.var("in_btn"), 0x80)
+
+    def test_mouse_resumes_at_last_arrow_position(self):
+        for key, end in [(KEY_DOWN, (254, 103)), (KEY_RIGHT, (257, 100)),
+                         (KEY_UP, (254, 97)), (KEY_LEFT, (251, 100))]:
+            with self.subTest(key=key):
+                r = self.rig()
+                r.m.mouse_move(254, 100)
+                r.frame()
+                r.hold(key)
+                r.frame(3)
+                self.assertEqual(r.cursor, end)
+                r.release()
+                self.assertEqual(r.frame(), 8)
+                self.assertEqual(r.cursor, end)
+                r.m.mouse_delta(10, -9)
+                r.frame()
+                self.assertEqual(r.cursor, (end[0] + 10, end[1] - 9))
 
     # ---- the button ----
     def test_button_sources(self):
@@ -653,7 +714,8 @@ class InputTests(unittest.TestCase):
         self.assertEqual(r.cursor, (300, 150))
         self.assertEqual((r.card.x, r.card.y), (300, 150))
         self.assertEqual([(k, a - MOUSE_IO, v) for k, a, v in r.mouse_accesses()],
-                         [("w", R_XLO, 300 & 0xFF), ("w", R_XHI, 1), ("w", R_YLO, 150)])
+                         [("w", R_XLO, 300 & 0xFF), ("w", R_XHI, 1),
+                          ("w", R_YLO, 150), ("w", R_YHI, 0)])
         r.m.mouse_delta(5, 5)
         r.frame()
         self.assertEqual(r.cursor, (305, 155))
@@ -763,7 +825,9 @@ class InputTests(unittest.TestCase):
             else:
                 r.apple()
             counts.add(r.frame())
-        self.assertEqual(counts, {8})                   # 2 keyboard + 2 buttons + 4 card
+            writing = any(k == "w" for k, _, _ in r.mouse_accesses())
+            self.assertEqual(r.last_accesses, 9 if writing else 8)
+        self.assertEqual(counts, {8, 9})
 
     def test_frame_budget_without_mouse_or_paddles(self):
         r = self.no_mouse()

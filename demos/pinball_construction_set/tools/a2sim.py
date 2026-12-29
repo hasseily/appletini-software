@@ -72,9 +72,9 @@ class MouseCard:
     write), raw buttons, sequence, clamp axis select, clamp min/max lo/hi
     of the selected axis, command, mode, ACK. Positions and clamps are 16
     bits wide. The PS publishes absolute positions through `commit`, the
-    card clamps them; the Apple's position writes store raw values and the
-    home command goes to the clamp minimum. `log` records every register
-    access as (kind, reg, value).
+    card clamps them. Reading X low samples both axes. Writing Y high
+    applies both raw coordinates. The home command goes to the clamp
+    minimum. `log` records every register access as (kind, reg, value).
     """
 
     CMD_HOME, CMD_CLAMP, CMD_DEFAULTS = 1, 2, 3
@@ -83,6 +83,8 @@ class MouseCard:
     def __init__(self):
         self.rom = MOUSE_ROM
         self.x = self.y = 0
+        self.sample_x = self.sample_y = 0
+        self.pos_x = self.pos_y_lo = 0
         self.buttons = 0                # bit 0 left, bit 1 right
         self.prev_buttons = 0           # latched by ACK bit 0
         self.moved = False              # status bit 5: moved since the last ACK
@@ -91,6 +93,7 @@ class MouseCard:
         self.mode = 0
         self.clamp_axis = 0
         self.clamp = [[0, 1023], [0, 1023]]     # per axis: [min, max]
+        self.pending_clamp = [0, 1023]
         self.seq = 0
         self.connected = True
         self.ps_x = self.ps_y = 0       # the PS's last published position
@@ -149,9 +152,12 @@ class MouseCard:
 
     # -- the Apple side ----------------------------------------------------
     def read(self, reg):
+        if reg == 1:
+            self.sample_x, self.sample_y = self.x, self.y
         lo, hi = self.clamp[self.clamp_axis]
-        value = {0: self.status(), 1: self.x & 0xFF, 2: self.x >> 8,
-                 3: self.y & 0xFF, 4: self.y >> 8, 5: self.buttons, 6: self.seq,
+        value = {0: self.status(), 1: self.sample_x & 0xFF, 2: self.sample_x >> 8,
+                 3: self.sample_y & 0xFF, 4: self.sample_y >> 8,
+                 5: self.buttons, 6: self.seq,
                  7: self.clamp_axis, 8: lo & 0xFF, 9: lo >> 8,
                  10: hi & 0xFF, 11: hi >> 8, 14: self.mode}.get(reg, 0)
         self.log.append(("r", reg, value))
@@ -159,15 +165,15 @@ class MouseCard:
 
     def write(self, reg, value):
         self.log.append(("w", reg, value))
-        window = self.clamp[self.clamp_axis]
+        window = self.pending_clamp
         if reg == 1:
-            self.x = (self.x & 0xFF00) | value
+            self.pos_x = (self.pos_x & 0xFF00) | value
         elif reg == 2:
-            self.x = (self.x & 0x00FF) | (value << 8)
+            self.pos_x = (self.pos_x & 0x00FF) | (value << 8)
         elif reg == 3:
-            self.y = (self.y & 0xFF00) | value
+            self.pos_y_lo = value
         elif reg == 4:
-            self.y = (self.y & 0x00FF) | (value << 8)
+            self.x, self.y = self.pos_x, self.pos_y_lo | (value << 8)
         elif reg == 7:
             self.clamp_axis = value & 1
         elif reg == 8:
@@ -183,8 +189,10 @@ class MouseCard:
                 self.x, self.y = self.clamp[0][0], self.clamp[1][0]
             elif value == self.CMD_CLAMP:
                 # AppleWin-style normalisation of a min > max window
-                if window[0] > window[1]:
-                    window[:] = [0, (window[0] + window[1]) & 0xFFFF]
+                lo, hi = window
+                if lo > hi:
+                    lo, hi = 0, (lo + hi) & 0xFFFF
+                self.clamp[self.clamp_axis] = [lo, hi]
                 self._reclamp()
             elif value == self.CMD_DEFAULTS:
                 self.clamp = [[0, 1023], [0, 1023]]
@@ -920,8 +928,7 @@ class Machine:
         self.mouse.commit(x, y, self.mouse.ps_buttons)
 
     def mouse_delta(self, dx, dy):
-        """The PS's motion path: the card's current position plus the
-        delta, clamped to the card's windows, then committed."""
+        """Apply a USB delta to the live position using the active clamps."""
         card = self.mouse
         x = card._clamp16(card.x + dx, *card.clamp[0])
         y = card._clamp16(card.y + dy, *card.clamp[1])
