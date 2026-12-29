@@ -177,10 +177,14 @@ static uint8_t mouse_read(a2vm_mouse *c, unsigned reg)
     uint8_t value = 0;
     switch (reg) {
     case 0: value = mouse_status(c); break;
-    case 1: value = (uint8_t)c->x; break;
-    case 2: value = (uint8_t)(c->x >> 8); break;
-    case 3: value = (uint8_t)c->y; break;
-    case 4: value = (uint8_t)(c->y >> 8); break;
+    case 1: /* X-low samples both coordinates for READMOUSE. */
+        c->sample_x = (uint16_t)c->x;
+        c->sample_y = (uint16_t)c->y;
+        value = (uint8_t)c->sample_x;
+        break;
+    case 2: value = (uint8_t)(c->sample_x >> 8); break;
+    case 3: value = (uint8_t)c->sample_y; break;
+    case 4: value = (uint8_t)(c->sample_y >> 8); break;
     case 5: value = c->buttons; break;
     case 6: value = c->seq; break;
     case 7: value = c->clamp_axis; break;
@@ -205,10 +209,14 @@ static void mouse_write(a2vm_mouse *c, unsigned reg, uint8_t value)
     int32_t *window = c->clamp[c->clamp_axis];
     c->log_writes++;
     switch (reg) {
-    case 1: c->x = (c->x & 0xff00) | value; break;
-    case 2: c->x = (c->x & 0x00ff) | value << 8; break;
-    case 3: c->y = (c->y & 0xff00) | value; break;
-    case 4: c->y = (c->y & 0x00ff) | value << 8; break;
+    /* POSMOUSE stages the first three bytes. Only Y-high moves the pointer. */
+    case 1: c->pos_x = (c->pos_x & 0xff00) | value; break;
+    case 2: c->pos_x = (c->pos_x & 0x00ff) | value << 8; break;
+    case 3: c->pos_y_lo = value; break;
+    case 4:
+        c->x = c->pos_x;
+        c->y = c->pos_y_lo | value << 8;
+        break;
     case 7: c->clamp_axis = value & 1; break;
     case 8: window[0] = (window[0] & 0xff00) | value; break;
     case 9: window[0] = (window[0] & 0x00ff) | value << 8; break;

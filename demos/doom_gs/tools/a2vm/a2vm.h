@@ -89,6 +89,8 @@ extern const char *const a2vm_switch_names[SW_COUNT];
    hdl/apple/mouse_card.sv). */
 typedef struct {
     int32_t x, y;
+    uint16_t pos_x, sample_x, sample_y;
+    uint8_t pos_y_lo;
     uint8_t buttons, prev_buttons;
     uint8_t moved, move_irq, button_pending, vbl_pending, irq;
     uint8_t mode, clamp_axis, seq, connected;

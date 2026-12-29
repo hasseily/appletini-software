@@ -228,6 +228,14 @@ handshake) set ORA, as the card's 6522 does (the drivers send AY data
 that way); without it the write is ignored. `--phasor-mb-only` locks the
 Phasor to Mockingboard mode, as the card's `audio_control` bit 26 does.
 
+### Appletini mouse coordinates
+
+Reading X-low (`$C0A1` in slot 2) samples both coordinates. The next
+three registers return X-high, Y-low and Y-high from that sample. Writing
+X-low, X-high and Y-low stages a position. Writing Y-high (`$C0A4`)
+applies both coordinates at once. These register rules apply independently
+of the selected CPU timing profile.
+
 ### The AppleMouse II
 
 `--mouse-apple` (needs `--core w65c02s`) puts in slot 2 an AppleMouse II

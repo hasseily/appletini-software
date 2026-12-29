@@ -112,10 +112,9 @@ project, then run `make -C tools/ref816 test` and
 renderer captures, table checks, native memory budgets and model play checks
 are described in [DOOM validation](demos/doom_gs/VALIDATION.md).
 
-This updates the reference inputs and conversion pipeline for the existing
-65C02 port. It does not import all new IIgs hardware features. The user
-subsequently confirmed successful hardware testing of the published disk;
-see the [hardware validation record](demos/doom_gs/VALIDATION.md#hardware-validation).
+The disk includes the [mouse recentering fix](demos/doom_gs/VALIDATION.md#mouse-recentering)
+for Appletini firmware F1.4.0dev46 and later. See the
+[hardware validation record](demos/doom_gs/VALIDATION.md#hardware-validation).
 
 ## Glyph Lab
 

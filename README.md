@@ -89,8 +89,8 @@ pages: open `libtini/docs/index.html` in a browser.
 - [DOOM GS](demos/doom_gs/README.md): Webifi's Apple IIgs DOOM rewritten
   in native 65C02 for an enhanced Apple //e with the Appletini in TURBO,
   8 MB RamWorks and the Phasor: Super Hi-Res, episode 1, the menus, the
-  automap, music and effects. The v1.5-based rebuild passed model checks
-  and was successfully tested on hardware by the user.
+  automap, music and effects. The v1.5-based disk includes the
+  [mouse recentering fix](demos/doom_gs/VALIDATION.md#mouse-recentering).
   The build fetches upstream and converts it; the upstream source is not in
   this repository.
 - [STARFALL](libtini/examples/starfall/README.md): libtini's example game, a

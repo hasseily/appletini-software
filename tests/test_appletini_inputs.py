@@ -100,6 +100,17 @@ static int mouse_modes(void) {
     CHECK(a2vm_read(m,0xc205)==0x38);
     a2vm_write(m,0xc0ae,1); a2vm_mouse_delta(m,9,11);
     CHECK(a2vm_read(m,0xc0a1)==9 && a2vm_read(m,0xc0a3)==11);
+    /* Doom's X-only recenter must not move either live coordinate. */
+    a2vm_write(m,0xc0a1,0); a2vm_write(m,0xc0a2,0x80);
+    CHECK(a2vm_read(m,0xc0a1)==9 && a2vm_read(m,0xc0a2)==0);
+    a2vm_write(m,0xc0a3,0x23);
+    CHECK(m->mouse.x==9 && m->mouse.y==11);
+    a2vm_write(m,0xc0a4,1);
+    CHECK(m->mouse.x==0x8000 && m->mouse.y==0x123);
+    /* X-low samples both axes, even across a position commit. */
+    CHECK(a2vm_read(m,0xc0a2)==0 && a2vm_read(m,0xc0a3)==11);
+    CHECK(a2vm_read(m,0xc0a1)==0 && a2vm_read(m,0xc0a2)==0x80);
+    CHECK(a2vm_read(m,0xc0a3)==0x23 && a2vm_read(m,0xc0a4)==1);
     a2vm_free(m);
     /* Existing plain/AppleMouse configurations retain their ROM flavor. */
     a2vm_config c; a2vm_default_config(&c); c.mouse=0; c.mouse_apple=1; c.io_cycles=0;
@@ -266,7 +277,7 @@ class AppletiniInputTests(unittest.TestCase):
         subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-pedantic",
                         "-I", str(CORE), str(source),
                         *[str(CORE / name) for name in ("a2vm.c", "cost.c", "prodos.c", "cpu65c02.c")],
-                        "-o", str(cls.binary)], check=True, capture_output=True, text=True)
+                        "-o", str(cls.binary), "-lm"], check=True, capture_output=True, text=True)
 
     def run_case(self, name):
         result = subprocess.run([str(self.binary), name], capture_output=True, text=True)

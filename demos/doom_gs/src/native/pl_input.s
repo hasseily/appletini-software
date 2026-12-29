@@ -67,9 +67,10 @@
 ; [R keys.inc:1-3], its high byte 0. A full queue drops an event: a poll
 ; never meets it (step 1); pl_keys.s's recount posts at most 10.
 ;
-; Writes: the input block $03B3-$03ED, PLZ_*, the mouse card's X ($C0A1,
-; $C0A2); pl_keys.s writes PL_KEYTAB and the card's window too. $Cxxx: $C000, $C010, $C061, $C062, $C0A5, $C0A6 twice,
-; $C0A1, $C0A2 a poll (docs/SCREENS.md), two more to re-centre.
+; Writes: the input block $03B3-$03ED, PLZ_*, the mouse position
+; ($C0A1-$C0A4); pl_keys.s writes PL_KEYTAB and the card's window too.
+; $Cxxx: $C000, $C010, $C061, $C062, $C0A5, $C0A6 twice, $C0A1, $C0A2
+; a poll (docs/SCREENS.md), three reads and four writes to re-centre.
 
         .setcpu "65C02"
         .include "s2.inc"
@@ -239,11 +240,17 @@ pl_mxok:   sec                     ; the motion: X - the last X
         bcs pl_centre
         rts
 pl_centre:
-        stz MOUSE_XLO
-        lda #CENTRE
-        sta MOUSE_XHI
         stz PL_MLX
+        lda #CENTRE
         sta PL_MLX+1
+pl_position:                    ; AppleMouse II replaces this with AP_X stores and RTS
+        stz MOUSE_XLO
+        sta MOUSE_XHI
+        ldx MOUSE_XLO           ; sample Y, including on the first call at boot
+        ldx MOUSE_YLO
+        stx MOUSE_YLO
+        ldx MOUSE_YHI
+        stx MOUSE_YHI           ; commit X = $8000 with Y unchanged
         rts
 
 ; ---------------------------------------------------------------------------

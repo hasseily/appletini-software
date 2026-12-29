@@ -7,8 +7,6 @@ it is not a ROM-level ProDOS boot or a physical-hardware test.
 """
 import hashlib
 import json
-import re
-from pathlib import Path
 
 import playdisk
 
@@ -18,6 +16,17 @@ SCENARIOS = {
 cycle 2200000000 shot menu
 cycle 2200000000 key 0x0d
 cycle 2600000000 key 0x0d
+cycle 3600000000 snapshot idle
+cycle 3900000000 snapshot still
+cycle 3900000000 mouse 17 291
+cycle 4000000000 snapshot right
+cycle 4100000000 snapshot stopped
+cycle 4100000000 mouse -17 0
+cycle 4200000000 snapshot back
+cycle 4200000000 mouse 24576 0
+cycle 4300000000 snapshot high
+cycle 4300000000 mouse -24577 0
+cycle 4400000000 snapshot low
 cycle 4500000000 shot level
 cycle 4500000000 snapshot level
 cycle 4500000000 hold w
@@ -35,15 +44,32 @@ cycle 8000000000 stop
 }
 
 
+def check_mouse(run, symbols):
+    """One turn per report, including the two polls that recenter X."""
+    at = symbols['PL_ANGLE']
+    def angle(snap):
+        mem = run.images[snap][(0, 0)]
+        return int.from_bytes(mem[at:at + 4], 'little')
+
+    start = angle('idle')
+    scale = (15 + 3 * playdisk.pldisk.SETTINGS_DEFAULTS['SETF_MSPEED']) << 16
+    # The game limits a single turn to 700 counts. Each edge must put
+    # the pointer back at $8000 before the next relative motion arrives.
+    for snap, dx in [('still', 0), ('right', 17), ('stopped', 17),
+                     ('back', 0), ('high', 700), ('low', 0), ('level', 0)]:
+        expected = (start - dx * scale) & 0xffffffff
+        assert angle(snap) == expected, (snap, angle(snap), expected)
+    mouse = run.state['mouse']
+    assert (mouse['x'], mouse['y']) == (0x8000, 291), mouse
+    print('PASS: E1M1 idle, signed turns, stop and both recenter thresholds')
+
+
 def main():
     root = playdisk.ROOT
     work = root / 'build/validation-v15'
     work.mkdir(parents=True, exist_ok=True)
     disk = playdisk.build(playdisk.PLAY, playdisk.OUT)
-    layout = (playdisk.PLAY / 'gen/lgame.inc').read_text()
-    symbols = {n: int(v, 16) for n, v in
-               re.findall(r'^(G_\w+)\s*=\s*\$([0-9A-Fa-f]+)', layout,
-                          re.MULTILINE)}
+    symbols = playdisk.symbols(playdisk.PLAY)
     report = {'disk_sha256': hashlib.sha256(playdisk.OUT.read_bytes()).hexdigest(),
               'profile': 'f122-nod2', 'runs': {}}
     for name, events in SCENARIOS.items():
@@ -55,6 +81,8 @@ def main():
         assert run.state['end'] == 'stop', run.state['end']
         assert not run.state['halt'], run.state['halt']
         assert run.ay_writes > 0, 'no Phasor music writes'
+        if name == 'play':
+            check_mouse(run, symbols)
         names = ('level', 'moved') if name == 'play' else ('demo', 'later')
         states = []
         for snap in names:

@@ -466,6 +466,12 @@ a menu is up. `pl_keys.s` holds what the boot and the menus call:
 Since the //e never delivers a code in `$61-$7A` after the fold, four of
 those codes carry the pseudo-keys.
 
+At boot and when X leaves `$2000-$DFFF`, `pl_centre` sets X to `$8000`.
+It writes X at `$C0A1-$C0A2`, reads `$C0A1` to sample both axes, then
+reads and writes back each byte of Y at `$C0A3-$C0A4`. Writing Y-high
+commits the pair on the Appletini. The AppleMouse II patch writes only
+`AP_X` in zero page and returns before the Y accesses.
+
 **The policy.** The //e knows one key down at a time. A new key that is
 not the held key: the held key goes up, the new one down. The same key
 again while `$C010` says down is the //e's auto-repeat and is ignored. A
