@@ -2,10 +2,14 @@
 
 Apple II software and hardware demonstrations built to exercise Appletini.
 
-[Software 1.4.0](https://github.com/hasseily/appletini-software/releases/tag/1.4.0)
-adds the [Apple II DeskTop control panel](utilities/a2d_control_panel/README.md)
-for ONE and ONE+. The [GS/OS panel](utilities/gs_control_panel/README.md)
-for the IIgs ships on a separate disk.
+[Software 1.4.1](https://github.com/hasseily/appletini-software/releases/tag/1.4.1)
+fixes continuous turning in [Doom-GS](demos/doom_gs/README.md) and cursor
+snapback in [Pinball Construction Set](demos/pinball_construction_set/README.md)
+on Appletini firmware F1.4.0dev46 and later.
+
+The [Apple II DeskTop control panel](utilities/a2d_control_panel/README.md)
+for ONE and ONE+ and the [GS/OS panel](utilities/gs_control_panel/README.md)
+for the IIgs ship on separate disks.
 
 ## Development emulator
 
