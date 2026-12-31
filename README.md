@@ -2,10 +2,10 @@
 
 Apple II software and hardware demonstrations built to exercise Appletini.
 
-[Software 1.4.1](https://github.com/hasseily/appletini-software/releases/tag/1.4.1)
-fixes continuous turning in [Doom-GS](demos/doom_gs/README.md) and cursor
-snapback in [Pinball Construction Set](demos/pinball_construction_set/README.md)
-on Appletini firmware F1.4.0dev46 and later.
+[Software 1.4.1a](https://github.com/hasseily/appletini-software/releases/tag/1.4.1a)
+includes [SPEEDO 1.03](diagnostics/speed_dashboard/README.md). It measures
+MHz and instruction timing over uninterrupted blocks of code. The IIgs
+multiplier uses a stock 60 Hz IIgs in Fast mode as its reference.
 
 The [Apple II DeskTop control panel](utilities/a2d_control_panel/README.md)
 for ONE and ONE+ and the [GS/OS panel](utilities/gs_control_panel/README.md)

@@ -49,7 +49,11 @@ def check(speed, pal=False, text=False, poll_wait=0, env=1.0, rtc=True):
     factor = u24(sym["hdfac"]) / 100
     if abs(factor - speed) > speed * 0.005 + 0.006:
         errors.append(f"factor {factor} at speed {speed}")
-    # the wait of a $C019 read, which the two-run measure must cancel
+    headline = u24(sym["hdmhz"]) / 100
+    want = speed * clock
+    if not mem[sym["hdvalid"]] or abs(headline - want) > want * 0.005 + 0.006:
+        errors.append(f"headline {headline} MHz, want {want:.2f}")
+    # The independent spread loop estimates the wait of a $C019 read.
     wait = u24(sym["pollv"]) / 100
     want_wait = poll_wait / (speed * clock) if speed > 1 else 0.0
     if not mem[sym["pollvalid"]] or abs(wait - want_wait) > 0.5:
@@ -71,7 +75,11 @@ def check(speed, pal=False, text=False, poll_wait=0, env=1.0, rtc=True):
     for index in range(NWL):
         entry = sym["wl_tab"] + index * WLSIZE
         name = bytes(mem[entry + 7:entry + 17]).decode().strip()
-        if mem[sym["wl_slot"] + index] == 0xFF:
+        visible = mem[sym["wl_slot"] + index] != 0xFF
+        mode = mem[entry + 5] & 0x30
+        if mode and visible != (mode == (0x10 if text else 0x20)):
+            errors.append(f"{name} selected the wrong screen buffer")
+        if not visible:
             continue
         if not mem[sym["wl_state"] + index]:
             errors.append(f"{name}: not measured")
@@ -102,7 +110,7 @@ def check(speed, pal=False, text=False, poll_wait=0, env=1.0, rtc=True):
              f"{f' poll wait {poll_wait}' if poll_wait else ''}"
              f"{f' environment {env}' if env != 1 else ''}"
              f"{'' if rtc else ' no clock'}")
-    print(f"{label}: factor {factor}, {rows} speed rows (worst {worst * 100:.2f} %), "
+    print(f"{label}: headline {headline} MHz, factor {factor}, {rows} speed rows (worst {worst * 100:.2f} %), "
           f"$C019 wait {wait}, environment {whole if rtc else 'none'}, "
           f"{cells} cycle counts"
           f"{'' if not errors else ' FAIL'}")

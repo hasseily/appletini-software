@@ -5,15 +5,11 @@
 ; accelerator. One frame is 17030 cycles of the 1 MHz bus clock at 60 Hz
 ; and 20280 at 50 Hz, whatever the CPU speed.
 ;
-; Method: a test body runs R times ("a chunk"), then one $C019 poll looks
-; for a frame edge. The count of chunks in F frames gives the time for one
-; pass of the body. R is set so a chunk lasts about 1/32 of a frame, which
-; keeps the cost of the poll small.
-;
-;   Speed rows:   cycles the 6502 data sheet gives for the code, divided
-;                 by the time it took.
-;   Cycle counts: time for 8 copies of an instruction, less the time of
-;                 the empty loop, in units where NOP = 2.
+; Speed rows: compare the work done up to a video edge and up to the
+; same edge several frames later. Count data-sheet cycles in the extra
+; passes, including the loop counter rollovers.
+; Cycle counts: compare passes that fit before the first edge with the
+; empty loop and NOP = 2. Both tests read $C019 only after a timed block.
 ;
 ; The program runs on a 6502. 65C02 and 65816 code runs only after the CPU
 ; test says it may. Display: Super Hi-Res 320x200 when the machine has
@@ -48,16 +44,15 @@ p0          = $06           ; general pointer
 p1          = $08
 cntlo       = $50           ; loop counters used by the test bodies
 cnthi       = $51
-prev        = $52           ; last $C019 bit 7
+cy_pilot    = $52           ; nonzero while finding a starting count
 frames      = $53
 chunks      = $54           ; 2 bytes
 rlo         = $56           ; R, passes of the body in one chunk
 rhi         = $57
-cloinit     = $58
+cy_cap      = $58           ; grow group count at this high byte of R
 chiinit     = $59
 savex       = $5A
-xinit       = $5B
-yinit       = $5C
+itc         = $5B           ; 2 bytes, cycles of one workload pass
 tmo         = $5D           ; 3 bytes, time-out counter
 acc         = $60           ; 6 bytes, 48-bit accumulator
 dv          = $66           ; 3 bytes, divisor
@@ -104,23 +99,23 @@ t2          = $AA
 t3          = $AB
 frreq       = $AC           ; frames asked of the last measure
 natflag     = $AD           ; $80 = run the test in 65816 native mode
-itc         = $AE           ; 2 bytes, cycles of one pass of the body
-extra       = $B0
-tgt         = $B1           ; 2 bytes, chunks wanted in one frame
+cy_lo       = $AE           ; 2 bytes, largest count seen to fit
+cy_retries  = $B0
+cy_hi       = $B1           ; 2 bytes, first miss above cy_lo
 idx         = $B3
 slot        = $B4
-c0          = $B5           ; 2 bytes, chunk count of the empty loop
-cn          = $B7           ; 2 bytes, chunk count of the NOP loop
-cyr         = $B9           ; 2 bytes, R for the cycle tests
+c0          = $B5           ; 2 bytes, half passes of the empty loop
+cn          = $B7           ; 2 bytes, half passes of the NOP loop
+cy_level    = $B9           ; bit 7 during the long phase of $C019
+cy_batch    = $BA           ; groups per cycle trial
 
 ; ---------------------------------------------------------------- memory
 SCR         = $0C00         ; two pages of scratch for the cycle tests
 VARS        = $0E00         ; results
 HOT         = $1000         ; 1 KB of data that stays in any cache
 BIG         = $9000         ; 4 KB block, $9000-$9FFF
-EXTRA       = $A000         ; clock code, above the data block
+EXTRA       = $A000         ; clock and cycle code, above the data block
 PAYLOAD     = $6000
-MEASURE_AT  = $6380         ; measure loop
 TESTS_AT    = $8200         ; workloads and cycle tests
 
 NWL         = 13            ; workload table entries
@@ -135,7 +130,7 @@ wl_slot     = VARS+$50      ; NWL: screen row, $FF = not on this machine
 cy_state    = VARS+$60      ; NCY: 0 not measured, 1 match, 2 differ
 cy_res      = VARS+$90      ; NCY * 2: cycles * 100
 cy_slot     = VARS+$F0      ; NCY: screen cell, $FF = not on this CPU
-flog        = VARS+$120     ; 41 * 2: count at each frame edge, low 16 bits
+flog        = VARS+$120     ; 41 * 2: polls per frame, low 16 bits
 cpu         = VARS+$180     ; 0 6502, 1 65C02, 2 65816
 machine     = VARS+$181
 hasaux      = VARS+$182
@@ -158,12 +153,12 @@ fmax        = VARS+$19F     ; 2 bytes
 fmean       = VARS+$1A1     ; 2 bytes
 gradtab     = VARS+$1B0     ; 144 bytes: gauge colour for each byte
 gsshadow    = VARS+$1A4
-m1          = VARS+$1A5     ; 2 bytes, half chunks of the run at R
-r1          = VARS+$1A7     ; 2 bytes, that R
+first       = VARS+$1A5     ; 2 bytes, passes at the first edge
+last        = VARS+$1A7     ; 2 bytes, passes at the later edge
 pollv       = VARS+$1A9     ; 3 bytes, wait of a $C019 read, us * 100
 pollvalid   = VARS+$1AC
 machname    = VARS+$1AF     ; index of the ROM name on the top line
-m2          = VARS+$1AD     ; 2 bytes, half chunks of the run at 2R
+target      = VARS+$1AD     ; 2 bytes, predicted edge count
 
 ; colours (SHR palette 0)
 C_BG        = 0
@@ -183,13 +178,9 @@ C_EDGE      = 13            ; halfway from C_TITLE to C_BG
 C_UNLIT     = 14            ; unlit segments: halfway from C_TRACK to C_BG
 
 ; frames per measurement
-F_SPEED     = 12
-F_HEAD      = 32
-F_CYCLE     = 12
+F_SPEED     = 2
+F_HEAD      = 4
 F_JITTER    = 40
-
-; cycles of the measure loop around one chunk (see measure)
-P_CYCLES    = 53
 
 ; ---------------------------------------------------------------- macros
 ; End of a test body: count down cntlo/cnthi. Ten cycles on every pass but
@@ -232,6 +223,20 @@ P_CYCLES    = 53
     lda #>PAYLOAD
     sta p1+1
     ldx #>(payload_end - PAYLOAD + 255)
+    jsr copy_pages
+    lda #<extra_src         ; clock and cycle code above the data block
+    sta p0
+    lda #>extra_src
+    sta p0+1
+    lda #<EXTRA
+    sta p1
+    lda #>EXTRA
+    sta p1+1
+    ldx #>(extra_end - EXTRA + 255)
+    jsr copy_pages
+    jmp main
+
+copy_pages
     ldy #0
 -   lda (p0),y
     sta (p1),y
@@ -241,18 +246,7 @@ P_CYCLES    = 53
     inc p1+1
     dex
     bne -
-    ldy #0                  ; the clock code goes above the data block
--   lda extra_src,y
-    sta EXTRA,y
-    lda extra_src+$100,y
-    sta EXTRA+$100,y
-    lda extra_src+$200,y
-    sta EXTRA+$200,y
-    lda extra_src+$300,y
-    sta EXTRA+$300,y
-    iny
-    bne -
-    jmp main
+    rts
 
 payload_src
 !pseudopc PAYLOAD {
@@ -274,7 +268,6 @@ main
     jsr detect_cpu
     jsr detect_machine
     jsr init_data
-    jsr init_slots
     jsr rtc_find
     lda #0
     sta gfx
@@ -293,6 +286,7 @@ main
     lda #$80
     sta gfx
 .novid
+    jsr init_slots          ; choose SCREEN WR after detecting SHR
     jsr video_init
     jsr draw_all
 
@@ -305,8 +299,12 @@ main
     jmp .pass
 +   jsr draw_info
     jsr do_headline
+    php
+    jsr keys                ; allow quit or restart even on a failed fit
+    plp
     bcs .pass
-    jsr keys
+    lda restart
+    bne .pass
     jsr do_jitter
     jsr keys
     jsr rtc_run
@@ -591,9 +589,7 @@ wait_rise
     asl tmolim
 +   sec
     rts
-.ok lda #$80
-    sta prev
-    clc
+.ok clc
     rts
 
 ; Look at one frame: is there a steady frame signal, and is it 50 or 60 Hz?
@@ -606,8 +602,9 @@ vbl_probe
     jmp .bad
 +
     jsr .phase              ; polls while bit 7 = 1
-    bcs .bad
-    lda tmo
+    bcc +
+    jmp .bad
++   lda tmo
     sta acc
     lda tmo+1
     sta acc+1
@@ -629,7 +626,11 @@ vbl_probe
     ror tmo
     jmp -
 +   lda acc                 ; t0 = long, t1 = short
+    ldx #$80
     cmp tmo
+    bcs +
+    ldx #0
++   stx cy_level            ; save polarity before sorting the counts
     bcs +
     ldx tmo
     sta tmo
@@ -716,205 +717,145 @@ vbl_probe
     clc
     rts
 
-; Run the test at mcall+1 in chunks of R passes for A frames.
-; Out: chunks. Carry set when the frame signal stops.
-; The loop around one chunk costs P_CYCLES cycles.
-; The measure loop and the test bodies sit at fixed addresses. An
-; accelerator's cache maps code by address, so code that moved with every
-; edit elsewhere would change the figures. Put new code after the tests.
-!if * > MEASURE_AT { !error "code before the measure loop has grown" }
-!fill MEASURE_AT - *, 0
-!zone measure
-measure
-    sta frames
+; ========================================================= speed timing
+; Measure the work between two occurrences of the same video edge. The
+; start and final read and the fixed cost of each group cancel. Use the
+; first edge to predict a narrow range for the later one. Never search
+; the whole interval: $C019 cannot tell two successive frames apart.
+; In: A = frame separation, cy_call = routine, itc = cycles per pass.
+; Out: MHz * 100 in acc, measured cycles in cyc6. Carry set on failure.
+!zone measure_speed
+measure_speed
     sta frreq
-    lda #0
-    sta chunks
-    sta chunks+1
-    ; cntlo/cnthi values that give exactly R passes
-    lda rlo
-    sta cloinit
-    ldx rhi
+    lda #0                  ; aligned 16-bit copy and Y wrap in 4K walks
+    sta cy_x+1
+    sta cy_y+1
+    lda #1
+    sta cy_batch
+    sta cy_cal
+    ; Leave room for the second count and its midpoint. Even at 50 Hz
+    ; four more frames need just 7.5 times the first count.
+    lda #$0C
+    sta cy_cap
+    jsr cy_fit
+    bcc +
+    rts
++   lda cy_lo+1
+    cmp #$10
+    bcc +
+    rts
++   sta first+1
+    ldx cy_lo
+    stx first
     cmp #0
-    beq +
-    inx
-+   stx chiinit
-    jsr wait_rise
-    bcs .fail
-    ldx xinit
-    ldy yinit
-.loop
-    lda cloinit             ; 3
-    sta cntlo               ; 3
-    lda chiinit             ; 3
-    sta cnthi               ; 3
-mcall
-    jsr $FFFF               ; 6, and 6 for the RTS; the exit costs 6 more
-    inc chunks              ; 5
-    bne +                   ; 3
-    inc chunks+1
-    beq .fail
-+   lda VBL                 ; 4
-    and #$80                ; 2
-    cmp prev                ; 3
-    sta prev                ; 3
-    beq .loop               ; 3
-    bit prev
-    bpl .loop
-    stx savex               ; a new frame: note the count
-    ldx frames
+    bne +
+    cpx #16
+    bcs +
+    sec
+    rts
++
+    ; Later edge near first + (first + 0.5) * frames * lines / 192.
+    ; The estimate only locates the edge. It never enters the result.
     lda chunks
-    sta flog,x
-    lda chunks+1
-    sta flog+41,x
-    ldx savex
-    dec frames
-    bne .loop
+    ldy chunks+1
+    jsr acc_set16
+    ldx std
+    lda .lines,x
+    ldy #1
+    jsr acc_mul16
+    lda frreq
+    ldy #0
+    jsr acc_mul16
+    lda #<384
+    sta dv
+    lda #>384
+    sta dv+1
+    lda #0
+    sta dv+2
+    jsr acc_divr
+    clc
+    lda acc
+    adc first
+    sta target
+    lda acc+1
+    adc first+1
+    sta target+1
+
+    ; Check both sides of the predicted edge before bisection. At a
+    ; constant rate a quarter of the long phase fits within either blank.
+    ldx #2
+    jsr .margin
+    jsr .bracket
+    bcs .fail
+    jsr cy_bisect
+    bcs .fail
+    lda cy_lo
+    sta last
+    lda cy_lo+1
+    sta last+1
+    ; Reject a speed change that could have selected a different frame.
+    lda first
+    sta target
+    lda first+1
+    sta target+1
+    ldx #4
+    jsr .margin
+    jsr .bracket
+    bcs .fail
+    jsr compute_mhz
+    lda acc
+    ora acc+1
+    ora acc+2
+    beq .fail
     clc
     rts
 .fail
     sec
     rts
-!if >measure != >.fail { !error "measure crosses a page" }
+.lines
+    !byte <262, <312
 
-; measure, in native mode when natflag says so
-!zone measure_w
-measure_w
-    bit natflag
-    bpl +
-    pha
-    clc
-    !byte $FB               ; XCE
-    pla
-+   jsr measure
-    bit natflag
-    bpl +
-    php
-    sec
-    !byte $FB
-    plp
-+   rts
-
-; Two runs of A frames each, at R and at 2R passes in a chunk. The
-; difference between them is the time of R passes alone: the loop around
-; a chunk and its $C019 read cost the same in both and drop out.
-; Out: m1 and r1 from the first run, chunks and R from the second.
-!zone measure2
-measure2
-    pha
-    jsr measure_w
-    bcs .bad
-    jsr half_chunks
-    sta m1
-    sty m1+1
-    lda rlo
-    sta r1
-    lda rhi
-    sta r1+1
-    asl rlo
-    rol rhi
-    pla
-    jmp measure_w
-.bad
-    pla
-    sec
-    rts
-
-; Y:A = 2 * chunks - 1. The count includes the chunk that was running at
-; the last frame edge; on average half of it lies past the edge.
-half_chunks
-    lda chunks
-    asl
-    tax
-    lda chunks+1
-    rol
-    tay
-    txa
-    bne +
-    dey
-+   sec
-    sbc #1
-    rts
-
-; Set R so that one frame holds about tgt chunks.
-; Carry set when the frame signal stops.
-!zone calibrate
-calibrate
-    lda #1
-    sta rlo
-    lda #0
-    sta rhi
-    lda #2
-    sta t3
-.again
-    lda #1
-    jsr measure_w
-    bcc .got
-    lda rhi                 ; more chunks than the count holds, on a very
-    cmp #$10                ; fast CPU: 16 times the passes in each
-    bcs .out
-    ldx #4
--   asl rlo
-    rol rhi
+.margin
+    lda first
+    sta margin
+    lda first+1
+    sta margin+1
+-   lsr margin+1
+    ror margin
     dex
     bne -
-    beq .again
-.got
-    ; stop when chunks < 2 * tgt on the first pass with R = 1
-    lda rhi
-    bne .scale
-    lda rlo
-    cmp #1
-    bne .scale
-    lda tgt
-    asl
-    sta t0
-    lda tgt+1
-    rol
-    sta t1
-    lda chunks
-    cmp t0
-    lda chunks+1
-    sbc t1
-    bcc .done
-.scale
-    lda rlo                 ; R = R * chunks / tgt
-    ldy rhi
-    jsr acc_set16
-    lda chunks
-    ldy chunks+1
-    jsr acc_mul16
-    lda tgt
-    sta dv
-    lda tgt+1
-    sta dv+1
-    lda #0
-    sta dv+2
-    jsr acc_div
-    lda acc+2
-    ora acc+3
-    bne .cap
-    lda acc+1
-    bpl +
-.cap
-    lda #$FF                ; measure2 doubles R: keep it under $8000
-    sta acc
-    lda #$7F
-    sta acc+1
-+   lda acc
-    ora acc+1
+    inc margin
     bne +
-    inc acc
-+   lda acc
+    inc margin+1
++   rts
+.bracket
+    sec
+    lda target
+    sbc margin
     sta rlo
-    lda acc+1
+    sta cy_lo
+    lda target+1
+    sbc margin+1
     sta rhi
-    dec t3
-    bne .again
-.done
+    sta cy_lo+1
+    bcc .fail
+    jsr cy_probe
+    bcs .fail
+    bmi .fail
     clc
-.out
+    lda target
+    adc margin
+    sta rlo
+    lda target+1
+    adc margin+1
+    sta rhi
+    bmi .fail
+    jsr cy_probe
+    bcs .fail
+    bpl .fail
+    clc
     rts
+margin      !word 0
 
 ; ================================================================ arithmetic
 !zone math
@@ -935,14 +876,15 @@ acc_add16                   ; acc += Y:A
     tya
     adc acc+1
     sta acc+1
-    ldx #2
--   lda acc,x
-    adc #0
-    sta acc,x
-    inx
-    cpx #6
-    bne -
-    rts
+    bcc +
+    inc acc+2
+    bne +
+    inc acc+3
+    bne +
+    inc acc+4
+    bne +
+    inc acc+5
++   rts
 
 acc_mul16                   ; acc *= Y:A
     sta mul
@@ -1163,17 +1105,32 @@ thr
 ; MHz * 100 into acc from the last measure. The cycle total goes to cyc6.
 !zone compute
 compute_mhz
-    ; cycles the run at 2R adds to one chunk: R passes, and 8 for each
-    ; slow pass (one in 256)
-    lda r1
-    ldy r1+1
+    ; Each group ran (last - first) extra passes. TAIL adds 8 cycles
+    ; at each nonfinal low-byte rollover, i.e. floor((count - 1)/256).
+    sec
+    lda last
+    sbc first
+    tax
+    lda last+1
+    sbc first+1
+    tay
+    txa
     jsr acc_set16
     lda itc
     ldy itc+1
     jsr acc_mul16
+    ldx first+1
+    lda first
+    bne +
+    dex
++   stx t0
+    ldx last+1
+    lda last
+    bne +
+    dex
++   txa
     sec
-    lda rhi
-    sbc r1+1
+    sbc t0
     sta t0
     lda #0
     asl t0
@@ -1185,31 +1142,9 @@ compute_mhz
     tay
     lda t0
     jsr acc_add16
-    ; cyc6 = cycles in 2 * frreq frames = added cycles * m1 * m2 / (m1 - m2)
-    lda m1
-    ldy m1+1
+    lda cy_batch
+    ldy #0
     jsr acc_mul16
-    jsr half_chunks
-    sta m2
-    sty m2+1
-    jsr acc_mul16
-    sec
-    lda m1
-    sbc m2
-    sta dv
-    lda m1+1
-    sbc m2+1
-    sta dv+1
-    bcc +
-    ora dv
-    bne ++
-+   lda #1                  ; no difference to divide by
-    sta dv
-    lda #0
-    sta dv+1
-++  lda #0
-    sta dv+2
-    jsr acc_div
     ldx #5
 -   lda acc,x
     sta cyc6,x
@@ -1220,7 +1155,6 @@ compute_mhz
     ldy rate_hi,x
     jsr acc_mul16
     lda frreq
-    asl
     sta dv
     lda #0
     sta dv+1
@@ -1234,8 +1168,27 @@ compute_mhz
     sta dv+2
     jmp acc_divr
 
+; Physical 60 Hz IIgs in Fast mode, vTW off, running w_mixed.
+GS_STOCK_MHZ100 = 258
+
 ; Speed as a multiple of the stock machine, * 100, into acc.
 compute_factor
+    lda machine             ; a 65816 in a //e still uses the //e baseline
+    cmp #5
+    bne .classic
+    ; Use the same measured IIgs reference at either video rate.
+    lda hdmhz
+    ldy hdmhz+1
+    jsr acc_set16
+    lda hdmhz+2
+    sta acc+2
+    lda #100
+    ldy #0
+    jsr acc_mul16
+    lda #<GS_STOCK_MHZ100
+    ldy #>GS_STOCK_MHZ100
+    jmp .divide
+.classic
     ldx #5
 -   lda cyc6,x
     sta acc,x
@@ -1245,7 +1198,6 @@ compute_factor
     ldy #0
     jsr acc_mul16
     lda frreq
-    asl
     sta dv
     lda #0
     sta dv+1
@@ -1253,9 +1205,10 @@ compute_factor
     jsr acc_div
     ldx std
     lda fcyc_lo,x
+    ldy fcyc_hi,x
+.divide
     sta dv
-    lda fcyc_hi,x
-    sta dv+1
+    sty dv+1
     lda #0
     sta dv+2
     jmp acc_divr
@@ -1265,76 +1218,56 @@ rate_hi !byte >5992, >5008
 fcyc_lo !byte <17030, <20280    ; 1 MHz cycles in one frame
 fcyc_hi !byte >17030, >20280
 
-; Wait of one $C019 read, in microseconds * 100, into pollv.
-; A chunk costs frame time * (4 / m1 - 2 / m2) around its passes. The
-; measure loop accounts for P_CYCLES of that; the rest is the wait.
+; Estimate the wait of a $C019 read from the independent spread loop.
+; Each pass costs 16 cycles plus the wait. The two edges save one cycle
+; each and logging each frame adds 44. Use the mean across 39 frames.
+!zone compute_wait
 compute_wait
-    lda m2                  ; 4 * m2 - 2 * m1
-    asl
-    sta t2
-    lda m2+1
-    rol
-    sta t3
-    sec
-    lda t2
-    sbc m1
-    sta t2
-    lda t3
-    sbc m1+1
-    sta t3
-    bcs +
-    jmp .zero
-+   asl t2
-    rol t3
-    lda t2
-    ldy t3
-    jsr acc_set16
-    lda frreq
-    ldy #0
-    jsr acc_mul16
+    lda #0
+    sta pollvalid
+    lda hdmhz
+    ora hdmhz+1
+    ora hdmhz+2
+    bne +
+    rts
++
+    ; Frame time in hundredths of a microsecond, over all intervals.
     ldx std
     lda fus_lo,x
     ldy fus_hi,x
+    jsr acc_set16
+    lda #<((F_JITTER-1)*100)
+    ldy #>((F_JITTER-1)*100)
     jsr acc_mul16
-    lda #100
-    ldy #0
-    jsr acc_mul16
-    lda m1
-    sta dv
-    lda m1+1
-    sta dv+1
-    lda #0
-    sta dv+2
-    jsr acc_div
-    lda m2
-    sta dv
-    lda m2+1
-    sta dv+1
-    jsr acc_divr
+    jsr .per_read
     ldx #2
 -   lda acc,x
     sta pollv,x
     dex
     bpl -
-    lda #<530000            ; P_CYCLES * 10000 / (MHz * 100)
-    sta acc
-    lda #>530000
-    sta acc+1
-    lda #^530000
+    ; Divide the fixed frame overhead between the reads, then include
+    ; the 16 cycles of each pass. Both terms use cycles * 10000.
+    lda #<((F_JITTER-1)*42*10000)
+    ldy #>((F_JITTER-1)*42*10000)
+    jsr acc_set16
+    lda #^((F_JITTER-1)*42*10000)
     sta acc+2
-    lda #0
-    sta acc+3
-    sta acc+4
-    sta acc+5
+    jsr .per_read
     ldx #2
 -   lda hdmhz,x
     sta dv,x
     dex
     bpl -
-    lda dv
-    ora dv+1
-    ora dv+2
-    beq .zero
+    clc
+    lda acc
+    adc #<160000
+    sta acc
+    lda acc+1
+    adc #>160000
+    sta acc+1
+    lda acc+2
+    adc #^160000
+    sta acc+2
     jsr acc_divr
     sec
     lda pollv
@@ -1347,26 +1280,32 @@ compute_wait
     sbc acc+2
     sta pollv+2
     bcs +
-.zero
     lda #0
     sta pollv
     sta pollv+1
     sta pollv+2
 +   lda #1
     sta pollvalid
+.out
     rts
-!if P_CYCLES != 53 { !error "compute_wait assumes 53 cycles" }
+.per_read
+    ldx #2
+-   lda fsum,x
+    sta dv,x
+    dex
+    bpl -
+    jmp acc_divr
 fus_lo  !byte <16689, <19968    ; microseconds in one frame
 fus_hi  !byte >16689, >19968
 
-; Point the measure loop at the routine in entry tp, bytes 0-1.
+; Point the timed call at the routine in entry tp, bytes 0-1.
 set_call
     ldy #0
     lda (tp),y
-    sta mcall+1
+    sta cy_call+1
     iny
     lda (tp),y
-    sta mcall+2
+    sta cy_call+2
     rts
 
 ; ================================================================ headline
@@ -1376,32 +1315,22 @@ do_headline
     ldy #>s_mixed
     jsr status
     lda #<w_mixed
-    sta mcall+1
+    sta cy_call+1
     lda #>w_mixed
-    sta mcall+2
+    sta cy_call+2
     lda #77
     sta itc
     lda #0
     sta itc+1
-    sta extra
     sta natflag
-    lda #64
-    sta tgt
-    lda #0
-    sta tgt+1
-    jsr calibrate
-    bcs .out
     lda #F_HEAD
-    jsr measure2
+    jsr measure_speed
     bcs .out
-    jsr compute_mhz
     ldx #2
 -   lda acc,x
     sta hdmhz,x
     dex
     bpl -
-    jsr compute_wait
-    jsr draw_poll
     jsr compute_factor
     ldx #2
 -   lda acc,x
@@ -1416,7 +1345,7 @@ do_headline
     rts
 
 ; Frame-to-frame spread. Count passes of a short loop that reads the frame
-; signal: 16 cycles, the same on every pass. A frame that loses time gets
+; signal. Each ordinary poll costs 16 cycles. A frame that loses time gets
 ; fewer passes. The step is one pass: 0.09 percent of a frame at 1 MHz,
 ; less where the CPU is faster, down to one bus cycle (0.006 percent)
 ; where each $C019 read waits for the bus.
@@ -1426,12 +1355,12 @@ do_jitter
     ldy #>s_jitter
     jsr status
     jsr spread_run
-    bcc +
+    bcs .invalid
+    jsr spread_counts
+    bcc .stats
+.invalid
     rts
-+
-    ; flog and flog+41 hold the count at the edge that left x frames to
-    ; go, modulo 65536. Turn the 40 counts into 39 differences, newest
-    ; first. No machine fits 65536 passes in a frame.
+.stats
     lda #$FF
     sta fmin
     sta fmin+1
@@ -1442,13 +1371,7 @@ do_jitter
     sta fsum+1
     sta fsum+2
     ldx #1
-.df sec
-    lda flog,x
-    sbc flog+1,x
-    sta flog,x
-    lda flog+41,x
-    sbc flog+42,x
-    sta flog+41,x
+.df
     clc
     lda fsum
     adc flog,x
@@ -1541,12 +1464,13 @@ do_jitter
     lda #1
     sta jitvalid
     jsr draw_jitter
+    jsr draw_poll
 .out
     rts
 
 ; Log the pass count at 40 frame edges. Carry set when there is no frame
-; signal at the start. Every pass costs 16 cycles, with or without a carry
-; into Y: a pass of another length would show as spread.
+; signal at the start or the 24-bit counter fills. Each ordinary pass
+; costs 16 cycles, including a carry into Y.
 !align 127, 0
 !zone spread_run
 spread_run
@@ -1555,10 +1479,14 @@ spread_run
     lda #F_JITTER
     sta frames
     ldx #0
+    stx t3
     ldy #0
 .hi inx                     ; 2
     bne .hp                 ; 3
-    iny                     ; no carry: 2 + 3 + 4; carry: 2 + 2 + 2 + 3
+    iny                     ; X wrap: 2 + 2 + 2 + 3, same as 2 + 3 + 4
+    bne .h
+    inc t3                  ; 9 extra cycles once per 65536 polls
+    beq .fail
     jmp .h
 .hp nop
     nop
@@ -1567,6 +1495,9 @@ spread_run
 .lo inx
     bne .lp
     iny
+    bne .l
+    inc t3
+    beq .fail
     jmp .l
 .lp nop
     nop
@@ -1578,7 +1509,13 @@ spread_run
     sta flog,x
     tya
     sta flog+41,x
-    ldx savex
+    lda t3
+    sta flog_hi,x
+    ; Count each frame from zero. Otherwise an occasional high-byte
+    ; rollover in the middle of a steady run can look like jitter.
+    ldx #0
+    ldy #0
+    stx t3
     dec frames
     bne .hi
     clc
@@ -1607,36 +1544,20 @@ do_workloads
     iny
     lda (tp),y
     sta itc+1
-    iny
+    ldy #5
     lda (tp),y
-    sta extra
-    iny
-    lda (tp),y
-    sta t0
-    lda #0
+    asl
+    and #$80
     sta natflag
-    lda t0
-    and #$40
-    beq +
-    lda #$80
-    sta natflag
-+   lda view
+    lda view
     bne +
     +PRINT 0, 22, s_meas
     jsr put_name_wl
-+   lda #64
-    sta tgt
-    lda #0
-    sta tgt+1
-    jsr calibrate
-    bcc +
-    rts
 +   lda #F_SPEED
-    jsr measure2
+    jsr measure_speed
     bcc +
-    rts
-+   jsr compute_mhz
-    jsr acc_to_num
+    jmp .skip               ; a noisy row cannot supply a speed
++   jsr acc_to_num
     jsr logpos
     ldx idx
     sta wl_pos,x
@@ -1718,50 +1639,45 @@ do_cycles
     lda #0
     sta natflag
     lda #1
-    sta xinit
-    sta yinit
+    sta cy_batch
+    sta cy_cal
+    sta cy_x+1              ; cycle rows test indexing by one
+    sta cy_y+1
+    lda #$40
+    sta cy_cap
     lda #<s_cycles
     ldy #>s_cycles
     jsr status
-    ; R from the NOP loop: 64 chunks in a frame
-    lda #<t_nop
-    sta mcall+1
-    lda #>t_nop
-    sta mcall+2
-    lda #64
-    sta tgt
-    lda #0
-    sta tgt+1
-    jsr calibrate
-    bcc +
-    rts
-+   lda rlo
-    sta cyr
-    lda rhi
-    sta cyr+1
-    lda #F_CYCLE
-    jsr measure_w
-    bcc +
-    rts
-+   jsr centre
-    lda chunks
-    sta cn
-    lda chunks+1
-    sta cn+1
     lda #<t_empty
-    sta mcall+1
+    sta cy_call+1
     lda #>t_empty
-    sta mcall+2
-    lda #F_CYCLE
-    jsr measure_w
-    bcc +
-    rts
-+   jsr centre
+    sta cy_call+2
+    jsr cy_fit
+    bcs .stop
     lda chunks
     sta c0
     lda chunks+1
     sta c0+1
     lda #0
+    sta cy_cal
+    lda #<t_nop
+    sta cy_call+1
+    lda #>t_nop
+    sta cy_call+2
+    jsr cy_fit
+    bcs .stop
+    lda chunks
+    sta cn
+    lda chunks+1
+    sta cn+1
+    lda cn                  ; need a positive reference time
+    cmp c0
+    lda cn+1
+    sbc c0+1
+    bcc +
+.stop
+    jmp .out
++   lda #0
     sta idx
 .next
     ldx idx
@@ -1774,15 +1690,8 @@ do_cycles
     lda (tp),y
     and #$80
     sta natflag
-    lda cyr
-    sta rlo
-    lda cyr+1
-    sta rhi
-    lda #F_CYCLE
-    jsr measure_w
-    bcc +
-    rts
-+   jsr centre
+    jsr cy_fit
+    bcs .stop
     ; cycles * 100 = (c0 - cx) * cn * scale / cx / (c0 - cn)
     sec
     lda c0
@@ -1823,11 +1732,7 @@ do_cycles
     lda c0+1
     sbc cn+1
     sta dv+1
-    lda dv
-    ora dv+1
-    bne +
-    inc dv
-+   ; round to nearest
+    ; round to nearest
     lda dv+1
     lsr
     tay
@@ -1878,18 +1783,6 @@ do_cycles
 .out
     lda #0
     sta natflag
-    rts
-
-; The count includes the chunk that was running at the last frame edge;
-; on average half of it lies past the edge. chunks = 2 * chunks - 1 takes
-; that half off. All three counts in the ratio get the same factor of 2.
-centre
-    asl chunks
-    rol chunks+1
-    lda chunks
-    bne +
-    dec chunks+1
-+   dec chunks
     rts
 
 ; t1:t0 = |result - expected * 100| for entry tp, test idx
@@ -3068,7 +2961,7 @@ bigflag !byte 0
 
 ; ================================================================ text
 s_title     !text "APPLE //E //C IIGS SPEED DASHBOARD", 0
-s_version   !text "1.02", 0     ; four characters, at the right of the title
+s_version   !text "1.03", 0     ; four characters, at the right of the title
 s_cytitle   !text " CYCLE COUNTS (NOP = 2)                 ", 0
 s_cpu       !text "CPU", 0
 s_rom       !text "ROM", 0
@@ -3170,8 +3063,8 @@ font
     !binary "assets/font7x8.bin"
 
 ; ================================================================ tables
-; Workloads: routine, cycles for one pass (body + 10), extra cycles in a
-; chunk, flags, bar colour, name.
+; Workloads: routine, cycles for one pass (body + 10), fixed setup cost
+; (cancels across trials), flags, bar colour, name.
 ; Flags: bits 0-1 lowest CPU; $10 text display only; $20 SHR only;
 ; $40 native mode; $80 show microseconds for one access.
 wl_tab
@@ -4512,8 +4405,6 @@ nscbuf      !fill 8, 0
 ;  10 Pravetz 8A    //e with $FB09 = $A0
 ;  11 Base 64A      $FBB3 = $2C             runs as a II+
 ;  12 TK3000 //e    //e enhanced with "TK" at $FF0A
-; Here, not with the rest of the start-up code: the space before the
-; measure loop is full.
 !zone detect_machine
 detect_machine
     ldx #0
@@ -4580,6 +4471,300 @@ detect_machine
     sty machname
     rts
 
+; ============================================================ edge timing
+; Only the pilot polls between groups. The same routine measures all
+; workloads and instruction rows. No trial reads the expected result.
+cy_left     = frames        ; groups left in this trial
+cy_limit    = savex
+
+!zone cy_fit
+cy_fit
+    lda #0
+    sta cy_lo
+    sta cy_lo+1
+    sta chunks
+    sta chunks+1
+    sta rhi
+    lda #8
+    sta rlo
+    sta cy_pilot
+    jsr cy_probe
+    bcs .fail
+    lda #0
+    sta cy_pilot
+    lda chunks
+    ora chunks+1
+    beq .fail
+    lda chunks
+    sta rlo
+    lda chunks+1
+    sta rhi
+
+    ; Grow by at most 25%. Even the shorter 60 Hz blank lasts 70/192
+    ; of the display, so a trial cannot step over it at steady speed.
+.grow
+    jsr cy_probe
+    bcs .fail
+    bmi .miss
+    lda rhi
+    cmp cy_cap
+    bcc .more
+    ; Use the same group count for both speed edges. For the cycle
+    ; check only the empty loop may set it, once for the whole table.
+    lda cy_cal
+    beq .fail
+    asl cy_batch
+    bcs .fail
+    lsr rhi
+    ror rlo
+    lda #0
+    sta cy_lo
+    sta cy_lo+1
+    jmp .grow
+.more
+    jsr .save_lo
+    lsr rhi
+    ror rlo
+    lsr rhi
+    ror rlo
+    jsr .add_lo
+    jmp .grow
+.fail
+    sec
+    rts
+
+    ; Entry to cy_bisect needs a known fit in cy_lo and a miss in R.
+.miss
+cy_bisect
+    lda rlo
+    sta cy_hi
+    lda rhi
+    sta cy_hi+1
+.split
+    lda cy_hi
+    sta rlo
+    lda cy_hi+1
+    sta rhi
+    jsr .add_lo
+    lsr rhi
+    ror rlo
+    lda rlo
+    cmp cy_lo
+    bne +
+    lda rhi
+    cmp cy_lo+1
+    beq .verify
++   jsr cy_probe
+    bcs .fail
+    bmi .miss
+    jsr .save_lo
+    jmp .split
+
+    ; An I/O wait at either edge can cause an early miss. Require three
+    ; misses on fresh frames at the next count. Reject an unstable edge.
+.verify
+    lda #16
+    sta cy_limit
+.next
+    inc rlo
+    bne +
+    inc rhi
++   lda #3
+    sta cy_retries
+.again
+    jsr cy_probe
+    bcs .fail
+    bmi .late
+    jsr .save_lo
+    dec cy_limit
+    bne .next
+    sec
+    rts
+.late
+    dec cy_retries
+    bne .again
+    lda cy_lo
+    ora cy_lo+1
+    beq .fail
+    ; Midpoint between last fit and first miss, in half passes.
+    lda cy_lo
+    sec
+    rol
+    sta chunks
+    lda cy_lo+1
+    rol
+    sta chunks+1
+    rts                     ; carry set on overflow
+.save_lo
+    lda rlo
+    sta cy_lo
+    lda rhi
+    sta cy_lo+1
+    rts
+.add_lo
+    clc
+    lda rlo
+    adc cy_lo
+    sta rlo
+    lda rhi
+    adc cy_lo+1
+    sta rhi
+    rts
+
+; Carry set on timeout. Otherwise N set if the trial finished late.
+; Keep the timed code at its tested address.
+!fill $A473 - *, 0
+!zone cy_probe
+cy_probe
+    lda #>BIG               ; start each 4K walk on the same page
+    sta wptr+1
+    ldx rhi
+    lda rlo
+    beq +
+    inx                     ; TAIL counts a low byte of zero as 256
++   stx chiinit
+    bit natflag
+    bpl +
+    clc
+    !byte $FB               ; XCE, native with 8-bit registers
++   jsr .timed
+    bit natflag
+    bpl +
+    php
+    sec
+    !byte $FB               ; XCE, back to emulation
+    plp
++   bcs .lost
+    ora #0                  ; restore N without changing carry
+    rts
+
+.timed
+    ; Wait for the short phase, then the start of the long one. Limit
+    ; both waits together in case the video signal disappears.
+    ldx #0
+    ldy #0
+    lda tmolim
+    sta tmo
+.short
+    lda VBL
+    eor cy_level
+    bmi .long
+    inx
+    bne .short
+    iny
+    bne .short
+    dec tmo
+    bne .short
+    sec
+    rts
+.long
+    lda VBL
+    eor cy_level
+    bpl .start
+    inx
+    bne .long
+    iny
+    bne .long
+    dec tmo
+    bne .long
+    sec
+    rts
+.start
+    lda cy_batch
+    sta cy_left
+.group
+    lda rlo
+    sta cntlo
+    lda chiinit
+    sta cnthi
+cy_x
+    ldx #1
+cy_y
+    ldy #1
+cy_call
+    jsr $FFFF
+    dec cy_left
+    bne .group
+    lda VBL
+    eor cy_level
+    bmi .done
+    ldx cy_pilot
+    beq .done
+    clc
+    lda chunks
+    adc #8
+    sta chunks
+    bcc .start
+    inc chunks+1
+    lda chunks+1
+    cmp #$40                ; cap the pilot at 16384 passes
+    bcc .start
+.done
+    clc
+    rts
+
+.lost
+    lda #1                  ; stop this pass after one timeout
+    sta restart
+    rts                     ; carry still set
+
+cy_cal      !byte 0         ; allow grouping while finding the first edge
+
+; At high speeds even one frame can contain more than 65535 polls.
+; Use the full counts for WAIT. Scale the graph and spread together
+; until every sample fits in 16 bits. Discard the first partial frame.
+!zone spread_counts
+spread_counts
+    lda #0
+    sta fsum
+    sta fsum+1
+    sta fsum+2
+    sta t2
+    ldx #1
+.sum
+    clc
+    lda fsum
+    adc flog,x
+    sta fsum
+    lda fsum+1
+    adc flog+41,x
+    sta fsum+1
+    lda fsum+2
+    adc flog_hi,x
+    sta fsum+2
+    bcs .failed
+    lda flog_hi,x
+    ora t2
+    sta t2
+    inx
+    cpx #F_JITTER
+    bne .sum
+    lda fsum
+    ora fsum+1
+    ora fsum+2
+    bne +
+.failed
+    sec
+    rts
++   jsr compute_wait
+.scale
+    lda t2
+    beq .done
+    ldx #1
+-   lsr flog_hi,x
+    ror flog+41,x
+    ror flog,x
+    inx
+    cpx #F_JITTER
+    bne -
+    lsr t2
+    jmp .scale
+.done
+    clc
+    rts
+flog_hi     !fill F_JITTER+1, 0
+
 extra_end
-!if extra_end > EXTRA + $400 { !error "the loader copies four pages of clock code" }
+!if extra_end > $B000 { !error "extra code exceeds available RAM" }
 }
+!if * > PAYLOAD { !error "SYS image overlaps loader destination" }
