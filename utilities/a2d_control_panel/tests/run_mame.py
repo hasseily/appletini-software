@@ -73,8 +73,8 @@ def main():
     install(args.image, disk)
     (work / "cfg").mkdir()
     shutil.copyfile(a2d / "tests/cfg/apple2ee.cfg", work / "cfg/apple2ee.cfg")
-    # CFFA in slot 5 leaves slot 7 free for the test controller. Use MouseKeys.
-    command = [mame, "apple2ee", "-sl5", "cffa2", "-sl6", "", "-sl7", "", "-hard1", disk,
+    # Leave slot 7 free and omit the default Mockingboard and its speech ROM.
+    command = [mame, "apple2ee", "-sl4", "", "-sl5", "cffa2", "-sl6", "", "-sl7", "", "-hard1", disk,
                "-rompath", roms, "-skip_gameinfo", "-nosamples", "-window", "-nomax",
                "-resolution", "560x384", "-nounevenstretch", "-nosnapbilinear", "-mouse",
                "-snapsize", "560x384", "-video", "none", "-sound", "none",

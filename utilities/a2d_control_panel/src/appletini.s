@@ -22,7 +22,8 @@ firmware        := $1EA0        ; Pascal string, up to 16 characters
 ticket          := $1EB1        ; our active display preview, or zero
 live_speed      := $1EB3        ; IIgs only, $FF when inactive
 slot_map        := $1EB4        ; IIgs only, zero length if unknown
-kStateSize      = slot_map + 14 - values
+gs_host         := slot_map + 14 ; a IIgs key was present, even if its value is new
+kStateSize      = gs_host + 1 - values
 
 ptr             := $06
 choice          := $08
@@ -437,15 +438,21 @@ Minus:  lda     #$FF
 Plus:   lda     #1
 .proc Edit
         sta     direction
-        lda     row_count_live
-        beq     done
         ldx     row
+        cpx     row_count_live
+        bcs     done
         lda     editable,x
         beq     done
-        lda     rows,x
-        sta     field
+        ldy     rows,x
+        ;; Main selects the next speed by host, CPU and firmware.
+        lda     direction
+        cpy     #speed
+        beq     change
+        cpy     #gs_speed
+        beq     change
+        sty     field
         jsr     Options
-        ;; Count choices and wrap. Never send the display-only CUSTOM.
+        ;; Other choices follow the display list.
         ldx     #0
 loop:   ldy     #0
         lda     (ptr),y
@@ -454,31 +461,18 @@ loop:   ldy     #0
         NEXT_STRING
         jmp     loop
 found:  ldy     field
-        cpy     #speed
-        bne     normal
-        ldx     #7
-        lda     values+turbo
-        cmp     #1
-        bne     normal
-        inx
-normal: stx     limit
+        stx     limit
         lda     values,y
-        cmp     limit
-        bcc     :+
-        lda     #0
-        ldx     direction
-        bmi     :+
-        lda     #$FF
-:       clc
+        clc
         adc     direction
         bpl     :+
         lda     limit
         sec
         sbc     #1
 :       cmp     limit
-        bcc     :+
+        bcc     change
         lda     #0
-:       sta     choice
+change: sta     choice
         JSR_TO_MAIN Change
         jmp     Draw
 done:   rts
@@ -545,8 +539,7 @@ loop:   lda     index
         copy_indexed pages, addr
         cpx     #2
         bne     :+
-        lda     values+gs_speed
-        cmp     #kMissing
+        lda     gs_host
         beq     :+
         copy_ptr gs_label, addr
 :       MGTK_CALL MGTK::MoveTo, nav_pos
@@ -579,24 +572,35 @@ loop:   lda     index
         ldx     page
         cpx     #1
         bne     :+
-        lda     values+gs_speed
-        cmp     #kMissing
+        lda     gs_host
         jne     DrawGS
-:       lda     first,x
+:       ;; Shorten Levels if the firmware omits 640 Blend. A refresh
+        ;; may also need to move the selection back to Gamma.
+        ldy     first+1,x
+        cpy     #gs_blend+1
+        bne     :+
+        lda     values+gs_blend
+        cmp     #kMissing
+        bne     :+
+        dey
+        lda     row
+        cmp     #gs_blend-brightness
+        bne     :+
+        dec     row
+:       sty     end_field
+        lda     first,x
         sta     field
         copy8   #0, index
 loop:   ldx     field
         cpx     #cpu
         bne     :+
-        lda     values+gs_speed
-        cmp     #kMissing
+        lda     gs_host
         beq     :+
         ldx     #gs_ram
         stx     field
 :       cpx     #gs_ram
         bne     :+
-        lda     values+gs_speed
-        cmp     #kMissing
+        lda     gs_host
         beq     done
 :       txa
         ldx     index
@@ -605,12 +609,13 @@ loop:   ldx     field
         jsr     DrawField
         inc     index
         inc     field
-        ldx     page
         lda     field
-        cmp     first+1,x
+        cmp     end_field
         bcc     loop
 done:   copy8   index, row_count_live
         rts
+end_field:
+        .byte   0
 .endproc
 
 .proc RowPositions
@@ -664,22 +669,37 @@ done:   copy8   index, row_count_live
         lda     values,y
         cmp     #kMissing
         bne     available
-        copy_ptr unavailable, ptr
+missing:copy_ptr unavailable, ptr
         jmp     show
 available:
         sta     choice
         jsr     Options
         lda     field
-        cmp     #speed
+        cmp     #mirror
+        bne     :+
+        ;; Motherboard RAM always receives video. Leave the card's
+        ;; saved next-boot preference alone while showing that state.
+        lda     values+gs_ram
+        cmp     #2
+        bne     lookup
+        lda     #1
+        sta     choice
+        sta     readonly
+        bne     lookup
+:       cmp     #speed
         bne     lookup
         lda     values+cpu
         cmp     #1
-        bne     lookup
+        beq     :+
         lda     choice
+        cmp     #8              ; 66.67 MHz requires the 65816
+        beq     missing
+        bne     lookup
+:       lda     choice
         cmp     #7
         bcs     lookup
         copy_ptr gs_presets, ptr
-        inc     choice          ; same 65816 ladder, IIgs TURBO comes first
+        inc     choice          ; 65816 IDs 0..6 match IIgs IDs 1..7
 lookup: ldx     choice
         beq     controls
 loop:   NEXT_STRING
@@ -728,8 +748,7 @@ monochrome:
         bne     no
 :       cpx     #glow
         bne     :+
-        lda     values+gs_speed
-        cmp     #kMissing
+        lda     gs_host
         beq     yes
         lda     values+blur
         beq     no
@@ -776,7 +795,7 @@ hint:           TEXT "Refresh to check for speed overrides."
         MGTK_CALL MGTK::DrawString, running_label
         copy_ptr unavailable, ptr
         ldx     live_speed
-        cpx     #8
+        cpx     #10
         bcs     show
         copy_ptr gs_presets, ptr
         txa
@@ -981,12 +1000,172 @@ unsupported:
         jmp     Fail
 .endproc
 
-;;; Y = setting, choice = new index. Copy only known keys and values.
+;;; The speed lists grew in F1.4.1dev7 without a change to ACFG v2.
+;;; Accept Fmajor.minor.patch with an optional dev number. Compare all
+;;; parts numerically, treating a release as newer than its dev builds.
+;;; Carry clear on older versions and unrecognized strings.
+.proc ExtendedSpeeds
+        lda     firmware+1
+        cmp     #'F'
+        bne     old
+        ldx     #1
+        ldy     #0
+part:   jsr     Number
+        bcs     old
+        iny
+        cpy     #3
+        beq     suffix
+        cpx     firmware
+        bcs     old
+        inx
+        lda     firmware,x
+        cmp     #'.'
+        beq     part
+old:    clc
+        rts
+suffix: cpx     firmware
+        beq     stable
+        txa
+        clc
+        adc     #3
+        cmp     firmware
+        bcs     old
+        lda     firmware+1,x
+        cmp     #'d'
+        bne     old
+        lda     firmware+2,x
+        cmp     #'e'
+        bne     old
+        lda     firmware+3,x
+        cmp     #'v'
+        bne     old
+        inx
+        inx
+        inx
+        jsr     Number
+        bcs     old
+        cpx     firmware
+        bne     old
+        beq     compare
+stable: lda     #9
+        sta     parts+3
+compare:
+        ldy     #0
+loop:   lda     parts,y
+        cmp     minimum,y
+        bne     done
+        iny
+        cpy     #4
+        bne     loop
+done:   rts
+minimum:.byte   1, 4, 1, 7
+parts:  .res    4, 0
+
+        ;; X counts bytes consumed. Each threshold fits in one digit,
+        ;; so any number above nine can saturate at nine.
+.proc Number
+        lda     #0
+        sta     parts,y
+        stx     start
+next:   cpx     firmware
+        bcs     finish
+        lda     firmware+1,x
+        cmp     #'0'
+        bcc     finish
+        cmp     #'9'+1
+        bcs     finish
+        lda     parts,y
+        bne     many
+        lda     firmware+1,x
+        and     #$0F
+        jmp     store
+many:   lda     #9
+store:  sta     parts,y
+        inx
+        bne     next
+finish: cpx     start
+        beq     missing
+        clc
+missing:rts
+start:  .byte   0
+.endproc
+.endproc
+
+;;; Y = speed row, choice = direction. Return a protocol ID in choice.
+;;; The IIgs Stock preset belongs between 1 and 2.8 MHz. Elsewhere,
+;;; 66.67 MHz precedes TURBO and needs no TURBO permission.
+.proc StepSpeed
+        sty     setting
+        jsr     ExtendedSpeeds
+        ldx     setting
+        bcc     original
+        cpx     #aux::gs_speed
+        bne     legacy
+        copy_ptr gs_new, source
+        ldy     #10
+        bne     count
+legacy: lda     values+aux::cpu
+        cmp     #1              ; 65816
+        bne     standard
+        copy_ptr e_new, source
+        ldy     #8
+        bne     turbo
+original:
+        cpx     #aux::gs_speed
+        bne     standard
+        copy_ptr gs_old, source
+        ldy     #8
+        bne     count
+standard:
+        copy_ptr e_old, source
+        ldy     #7
+turbo:  lda     values+aux::turbo
+        cmp     #1
+        bne     count
+        iny
+count:  sty     limit
+        lda     values,x
+        ldy     #0
+find:   cmp     (source),y
+        beq     step
+        iny
+        cpy     limit
+        bcc     find
+        ;; CUSTOM is display-only. Step from it to the first or last ID.
+step:   tya
+        clc
+        adc     choice
+        bpl     :+
+        lda     limit
+        sec
+        sbc     #1
+:       cmp     limit
+        bcc     :+
+        lda     #0
+:       tay
+        lda     (source),y
+        sta     choice
+        ldy     setting
+        rts
+setting:.byte   0
+limit:  .byte   0
+gs_new: .byte   1, 9, 2, 3, 4, 5, 6, 7, 8, 0
+gs_old: .byte   1, 2, 3, 4, 5, 6, 7, 0
+e_new:  .byte   0, 1, 2, 3, 4, 5, 6, 8, 7
+e_old:  .byte   0, 1, 2, 3, 4, 5, 6, 7
+.endproc
+
+;;; Y = setting, choice = speed direction or new index for other rows.
 .proc Change
         php
         sei
         cld
-        tya
+        cpy     #aux::speed
+        beq     speed
+        cpy     #aux::gs_speed
+        bne     build
+speed:  jsr     StepSpeed
+build:  tya
         asl
         tax
         copy_indexed items, ptr
@@ -1266,6 +1445,7 @@ invalid:
 .endproc
 
 .proc ResetValues
+        copy8   #0, gs_host
         ldx     #kRows-1
         lda     #kMissing
 loop:   sta     values,x
@@ -1395,7 +1575,16 @@ key:    lda     (ptr),y
         txa
         lsr
         tax
-        ldy     #0
+        ;; Detect a IIgs from the keys before looking up their values.
+        ;; A new preset must not switch the user to the //e pages.
+        cpx     #aux::gs_blend
+        beq     gs
+        cpx     #aux::gs_ram
+        bcc     options
+        cpx     #aux::mirror+1
+        bcs     options
+gs:     copy8   #1, gs_host
+options:ldy     #0
         lda     (ptr),y
         pha
         iny
@@ -1430,7 +1619,7 @@ advance:
 skip:   inx
         inx
         cpx     #kRows*2
-        bcc     item
+        jcc     item
         rts
 value_len:
         .byte   0

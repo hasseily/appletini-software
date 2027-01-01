@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build SPEEDO from HEAD and package Software 1.4.1a without publishing.
+"""Package SPEEDO and both control panels from HEAD for Software 1.4.1a.
 
 Install ACME as described in diagnostics/speed_dashboard/README.md.
 Place the 1.4.1 assets and SHA256SUMS.txt in releases/1.4.1.
@@ -16,6 +16,10 @@ from package_f140_software import ROOT, checked, checksums, digest
 
 PREVIOUS_SUMS = "e0f051532ada7a7e16e1cb4ab4f1ee6e7a887968c9e335b447841ae08bbf9be9"
 SPEEDO_SHA = "e207a47c9bfe108ab3adfab1a5c750ec89fc8cda8a18c1611121bf18c3fe468b"
+PANELS = {
+    "AppletiniA2D.po": "utilities/a2d_control_panel/AppletiniA2D.po",
+    "AppletiniCP.po": "utilities/gs_control_panel/AppletiniCP.po",
+}
 
 
 def speedo(head):
@@ -49,6 +53,11 @@ def main():
     previous = checksums(checked((args.previous / "SHA256SUMS.txt").read_bytes(),
                                  PREVIOUS_SUMS, "1.4.1/SHA256SUMS.txt"))
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+    def committed(path):
+        return subprocess.check_output(["git", "cat-file", "blob", f"{head}:{path}"], cwd=ROOT)
+
+    catalog = checksums(committed("SHA256SUMS"))
     disk = speedo(head)
     out.mkdir(parents=True, exist_ok=True)
     records = {}
@@ -63,6 +72,11 @@ def main():
     for name, old_sha in previous.items():
         if name == "SPEEDO.po":
             save(name, disk)
+        elif name in PANELS:
+            source = PANELS[name]
+            if catalog[source] == old_sha:
+                raise ValueError(f"Expected the updated control panel for {name}")
+            save(name, checked(committed(source), catalog[source], source))
         else:
             save(name, checked((args.previous / name).read_bytes(), old_sha, name))
             records[name]["unchanged_from"] = "1.4.1"

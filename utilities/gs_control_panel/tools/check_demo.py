@@ -83,7 +83,17 @@ def main():
         # The panel adds a line end and a zero after the text it reads.
         check(f"{name}: text in the panel", panel.text("cfgbuf") == want + "\n")
 
-    check("open", panel.status() == "Appletini firmware demonstration", panel.status())
+    def snapshot():
+        data = "".join(f"{k}={expected[k]}\n" for k in order).encode("ascii")
+        panel.client.write_mem(g.T.MEM_MAIN, panel.bss + panel.data["svc_text"], data + b"\0")
+        panel.client.write_mem(g.T.MEM_MAIN, panel.bss + panel.data["svc_len"],
+                               len(data).to_bytes(2, "little"))
+
+    def shown(key):
+        offset = (items[key][0] - build.FIRST_ID) * 2
+        return int.from_bytes(panel.read("shown", offset + 2)[offset:], "little")
+
+    check("open", panel.status() == "Appletini firmware F1.4.1dev10", panel.status())
     texts("open")
     for key, index in (("vtw.iigs.speed", 3), ("video.pixel_mask", 4),
                        ("phasor.eq.treble", 0), ("mouse.sensitivity", 10)):
@@ -97,6 +107,75 @@ def main():
         before = panel.read("transaction", 2)
         g.hit(panel.client, items[key][0], index + 1)
         check(reason, panel.read("transaction", 2) == before)
+
+    speed = "vtw.iigs.speed"
+    ram = "vtw.iigs.local_ram"
+    mirror = "vtw.iigs.video_mirror"
+    blend = "video.iigs.640_blend"
+
+    def speed_page():
+        g.hit(panel.client, 1, page_of[blend])
+        g.hit(panel.client, 1, page_of[speed])
+
+    # Exercise the real parser and pop-up resources using the version field
+    # cached when the panel opened. Config version 126 covers both menus.
+    for version, extended in (("F1.4.0", False), ("F1.4.1dev6", False),
+                              ("F1.4.1dev7", True), ("F1.4.1", True),
+                              ("F1.10.0dev1", True), ("unknown", False),
+                              ("F1.4.1dev10", True)):
+        panel.client.write_mem(g.T.MEM_MAIN, panel.base + panel.code["msg_version"],
+                               version.encode().ljust(16, b"\0"))
+        speed_page()
+        check(f"speed menu for {version}", panel.read("extended_speeds", 2)
+              == int(extended).to_bytes(2, "little"))
+        order_ids = build.settings.GS_SPEED_ORDER if extended else build.settings.LEGACY_SPEED_ORDER
+        check(f"saved speed mapped on {version}", shown(speed) == order_ids.index(int(expected[speed])) + 1)
+        if version == "F1.4.0":
+            g.hit(panel.client, items[speed][0], 8)
+            expected[speed] = "0"
+            texts("legacy TURBO")
+    for preset in (8, 9):
+        index = build.settings.GS_SPEED_ORDER.index(preset)
+        expected[speed] = change(speed, index)
+        speed_page()
+        check(f"saved and running ID {preset}", shown(speed) == index + 1 and
+              panel.status().startswith(f"Running at {build.settings.GS_SPEEDS[preset]}."), panel.status())
+        texts(f"preset {preset}")
+    for live in (8, 255):
+        panel.client.write_mem(g.T.MEM_MAIN, panel.bss + panel.data["svc_speed"],
+                               live.to_bytes(2, "little"))
+        speed_page()
+        check(f"live override {live} keeps saved Stock", shown(speed) == 2 and
+              panel.status().startswith("Running at 66.67 MHz." if live == 8 else "Running speed unavailable."),
+              panel.status())
+    expected[speed] = change(speed, 9)
+    texts("extended TURBO")
+    expected[mirror] = change(mirror, 0)
+    expected[ram] = "motherboard"
+    snapshot()
+    speed_page()
+    check("Motherboard shows forced mirroring", shown(ram) == 3 and shown(mirror) == 1
+          and "IIgs RAM" in panel.status(), panel.status())
+    locked(mirror, 0, "Motherboard locks the mirror control")
+    texts("saved mirror preference survives motherboard RAM")
+    expected[ram] = "14"
+    snapshot()
+    speed_page()
+    check("Card RAM restores mirror preference", shown(ram) == 2 and shown(mirror) == 0)
+    expected[mirror] = change(mirror, 1)
+    expected[blend] = change(blend, 1)
+    texts("640 blending on")
+    expected[blend] = change(blend, 0)
+    texts("640 blending off")
+    blend_pos = order.index(blend)
+    order.remove(blend)
+    snapshot()
+    g.hit(panel.client, 1, page_of["video.blur"])
+    locked(blend, 0, "Older firmware omits blending and the panel ignores clicks")
+    check("missing blend is dim", shown(blend) == 0xFFFF)
+    texts("no blend control on older firmware")
+    order.insert(blend_pos, blend)
+    snapshot()
 
     locked("video.glow", 3, "Glow ignores clicks with Blur off")
     expected["video.blur"] = change("video.blur", 1)
@@ -124,10 +203,7 @@ def main():
     # snapshot and visit another page so the panel reads the new card type.
     def slot2(card, count):
         expected["slot2.card"] = card
-        data = "".join(f"{k}={expected[k]}\n" for k in order).encode("ascii")
-        panel.client.write_mem(g.T.MEM_MAIN, panel.bss + panel.data["svc_text"], data + b"\0")
-        panel.client.write_mem(g.T.MEM_MAIN, panel.bss + panel.data["svc_len"],
-                               len(data).to_bytes(2, "little"))
+        snapshot()
         g.hit(panel.client, 1, page_of["slot2.card"])
         g.hit(panel.client, 1, page_of["slot2.player1.device"])
         check(f"{count} players on {card}", panel.read("pad_count", 2) == count.to_bytes(2, "little"))

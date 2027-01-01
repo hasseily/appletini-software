@@ -6,6 +6,7 @@ import struct
 
 ROOT = Path(__file__).resolve().parents[1]
 DISK = "AppletiniA2D.po"
+BLEND = "video.iigs.640_blend"
 
 
 def word(data, pos):
@@ -37,6 +38,22 @@ def read_disk(image):
     return b"".join(image[n*512:(n+1)*512] for n in blocks)[:size]
 
 
+def wire_values(main, key):
+    """Each Main row has a pointer to a list of length-prefixed wire values."""
+    pos = main.index(bytes([len(key)]) + key.encode("ascii"))
+    offset = word(main, pos - 2) - 0x0800
+    values = []
+    while 0 <= offset < len(main):
+        size = main[offset]
+        if not size:
+            return values
+        if size > 47 or offset + size >= len(main):
+            break
+        values.append(main[offset + 1:offset + size + 1].decode("ascii"))
+        offset += 1 + size
+    raise ValueError(f"Invalid value list for {key}")
+
+
 def check_settings(main, menu):
     rows = (ROOT / "src/appletini.inc").read_text(encoding="utf-8")
     pages = rows.split("PANEL_PAGE ")[1:]
@@ -44,20 +61,34 @@ def check_settings(main, menu):
         raise ValueError("Unexpected page count or row count")
     items = re.findall(r'PANEL_ROW \w+, "[^"]+", "([^"]+)", \w+(, locked)?', rows)
     flags = {key: bool(locked) for key, locked in items}
-    if len(items) != 72 or len(flags) != len(items):
+    if len(items) != 73 or len(flags) != len(items):
         raise ValueError("Missing or duplicate keys")
     for key in flags:
         if len(key) > 47 or bytes([len(key)]) + key.encode("ascii") not in main:
             raise ValueError(f"Missing or invalid key {key}")
+    for key, choices in {
+        "vtw.speed": [*"012345678", "CUSTOM"],
+        "vtw.iigs.speed": list("0123456789"),
+        "vtw.iigs.local_ram": ["8", "14", "motherboard"],
+        "vtw.iigs.video_mirror": ["OFF", "ON"],
+        BLEND: ["OFF", "ON"],
+    }.items():
+        if flags[key] != (key == "vtw.iigs.local_ram") or wire_values(main, key) != choices:
+            raise ValueError(f"Incorrect choices or permissions for {key}")
+    print("PASS speed, RAM, mirror and blend values on disk")
     if menu:
         source = menu.read_text(encoding="utf-8")
         tables = re.findall(r"static const remote_setting_t remote_\w*\[\] = \{(.*?)\};",
                             source, re.S)
         actions = re.findall(r'"([\w.]+)",\s*(?:\.action = )?(REMOTE_\w+)', "\n".join(tables))
         expected = {key: action == "REMOTE_LOCKED" for key, action in actions}
-        if expected != flags:
-            raise ValueError(f"Firmware mismatch: {expected.items() ^ flags.items()}")
-        print("PASS firmware keys and read-only flags")
+        # F1.4.0 and early F1.4.1 builds predate the optional IIgs blend key.
+        supported = flags.copy()
+        if f'"{BLEND}' not in source:
+            del supported[BLEND]
+        if expected != supported:
+            raise ValueError(f"Firmware mismatch: {expected.items() ^ supported.items()}")
+        print(f"PASS {len(supported)} firmware keys and read-only flags")
     print(f"PASS {len(pages)} pages and {len(flags)} distinct settings across hosts")
 
 

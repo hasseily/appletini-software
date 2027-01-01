@@ -174,6 +174,8 @@ do_init:
         stz refresh_count
         stz pad_count
         stz flood_active
+        stz motherboard
+        stz extended_speeds
         lda #1
         sta glow_locked
         sta mouse_locked
@@ -221,10 +223,15 @@ do_hit:
 :       lda f_data2
         sec
         sbc #FIRST_ID
-        bcc @rts
         cmp #NITEMS
-        bcs @rts
-        sta item
+        bcc :+
+        rts
+:       sta item
+        asl a
+        tax
+        lda shown,x             ; no value for a missing or unknown setting
+        cmp #$FFFF
+        beq @locked
         jsr item_locked
         bne @locked
         lda preview
@@ -256,10 +263,12 @@ do_hit:
         Tool $1910              ; SetCtlValue
         bra @send
 @choice:
+        jsr item_values
+        sta ptr2
         lda val                 ; menu item 1..n
         beq @rts
         dec a
-        cmp item_count,x
+        cmp (ptr2)
         bcs @locked
         sta val
 @send:  jsr line_build
@@ -298,18 +307,131 @@ page_hit:  pea 0
 
 page_make:
         lda curpage
+        cmp #PAGE_SPEED
+        bne @regular
+        jsr speed_support
+        sta extended_speeds
+        bne @regular
+        lda #LEGACY_SPEED_LIST
+        bra @make
+@regular:
+        lda curpage
         asl a
         tax
+        lda page_list,x
+@make:  sta tmp
         pea 0
         pea 0
         PushLongAt window
         pea 9                   ; a control list resource of template resources
         pea 0
-        lda page_list,x
+        lda tmp
         pha
         Tool $3110              ; NewControl2
         pla
         pla
+        rts
+
+; The v2 protocol and config format predate presets 8 and 9. Accept a
+; numeric Fmajor.minor.patch[devN] at or above F1.4.1dev7. Unrecognized
+; strings use the original menu. tr_open terminates msg_version.
+speed_support:
+        lda msg_version
+        and #255
+        cmp #'F'
+        beq :+
+        lda #0
+        rts
+:       ldx #1
+        jsr version_part
+        bcs @old
+        sta num
+        lda msg_version,x
+        and #255
+        cmp #'.'
+        bne @old
+        inx
+        jsr version_part
+        bcs @old
+        sta cnt
+        lda msg_version,x
+        and #255
+        cmp #'.'
+        bne @old
+        inx
+        jsr version_part
+        bcs @old
+        sta idx
+        lda #$FFFF              ; stable release follows all dev builds
+        sta val
+        lda msg_version,x
+        and #255
+        beq @compare
+        lda msg_version,x
+        cmp #'d' + 'e' * 256
+        bne @old
+        inx
+        inx
+        lda msg_version,x
+        and #255
+        cmp #'v'
+        bne @old
+        inx
+        jsr version_part
+        bcs @old
+        sta val
+        lda msg_version,x
+        and #255
+        bne @old
+@compare:
+        lda num
+        cmp #1
+        bne @result
+        lda cnt
+        cmp #4
+        bne @result
+        lda idx
+        cmp #1
+        bne @result
+        lda val
+        cmp #7
+@result:
+        bcc @old
+        lda #1
+        rts
+@old:   lda #0
+        rts
+
+; Read one decimal component, leaving X on the following delimiter.
+version_part:
+        stx tmp2
+        stz tmp
+@next:  lda msg_version,x
+        and #255
+        sec
+        sbc #'0'
+        cmp #10
+        bcs @end
+        ldy tmp
+        cpy #1000               ; allow up to 9999 without overflow
+        bcs @bad
+        sta best
+        tya
+        asl a
+        sta tmp
+        asl a
+        asl a
+        adc tmp
+        adc best
+        sta tmp
+        inx
+        bra @next
+@end:   cpx tmp2
+        beq @bad
+        lda tmp
+        clc
+        rts
+@bad:   sec
         rts
 
 page_dispose:
@@ -393,7 +515,11 @@ item_handle:
 ; Guard dimming and hits with the same rules as the card menu.
 item_locked:
         lda item
-        cmp #GLOW_ITEM
+        cmp #MIRROR_ITEM
+        bne :+
+        lda motherboard
+        rts
+:       cmp #GLOW_ITEM
         bne :+
         lda glow_locked
         rts
@@ -434,6 +560,13 @@ setting_is:
 @done:  rts
 
 update_locks:
+        stz motherboard
+        lda #ram_key
+        ldx #motherboard_text
+        jsr setting_is
+        bcs :+
+        inc motherboard
+:
         ; Off is pop-up value 1. Missing and unknown strengths also lock Glow.
         lda #1
         sta glow_locked
@@ -529,6 +662,11 @@ page_paint:
         beq @done
         jsr item_handle
         beq @next
+        lda item
+        asl a
+        tax
+        lda #$FFFF
+        sta shown,x
         lda online
         beq @dim
         jsr key_find
@@ -537,7 +675,12 @@ page_paint:
         bcs @dim
         sta val
         lda item
-        asl a
+        cmp #MIRROR_ITEM
+        bne :+
+        ldx motherboard
+        beq :+
+        stx val                 ; forced on, leave the saved preference alone
+:       asl a
         tax
         lda val
         sta shown,x
@@ -617,13 +760,25 @@ text_find:
         sec
         rts
 
+; X = item * 2. Use the same table to read and write the Speed pop-up.
+item_values:
+        cpx #SPEED_ITEM * 2
+        bne @regular
+        lda extended_speeds
+        bne @regular
+        lda #legacy_speed_values
+        rts
+@regular:
+        lda item_vals,x
+        rts
+
 ; A = control value for the text at ptr. Carry set if the menu has no such
 ; value.
 value_index:
         lda item
         asl a
         tax
-        lda item_vals,x
+        jsr item_values
         sta ptr2
         lda (ptr2)
         sta cnt
@@ -820,7 +975,7 @@ line_build:
         lda item
         asl a
         tax
-        lda item_vals,x
+        jsr item_values
         inc a
         inc a
         sta ptr2
@@ -1436,14 +1591,22 @@ page_info:
         bne @slots
         lda live_slots
         and #255
-        cmp #8
+        cmp #SPEED_COUNT
         bcs @inactive
         asl a
         tax
-        lda speed_text,x
+        lda motherboard
+        beq :+
+        lda board_speed_text,x
+        bra @put
+:       lda speed_text,x
         bra @put
 @inactive:
-        lda #msg_inactive
+        lda motherboard
+        beq :+
+        lda #msg_board
+        bra @put
+:       lda #msg_inactive
         bra @put
 @slots: cmp #PAGE_GAMEPADS
         bne :+
@@ -1566,7 +1729,10 @@ msg_slot2:      .asciiz "USB mouse needs Mouse in slot 2 and Your Card."
 four_play:      .asciiz "FOUR_PLAY"
 snes_max:       .asciiz "SNES_MAX"
 msg_pads:       .asciiz "Slot 2 USB pads: 4Play supports 4, SNES MAX supports 2."
-msg_inactive:   .asciiz "Acceleration off. Speed and mirror apply on next use."
+ram_key:        .asciiz "vtw.iigs.local_ram"
+motherboard_text: .asciiz "motherboard"
+msg_inactive:   .asciiz "Running speed unavailable. Check acceleration at boot."
+msg_board:      .asciiz "Running speed unavailable. Video always goes to IIgs RAM."
 msg_preview:    .asciiz "Click Keep within 15 seconds to use this resolution."
 msg_reverted:   .asciiz "Resolution reverted."
 msg_memory:     .asciiz "Not enough memory."
@@ -1904,7 +2070,9 @@ svc_control:
         jsr svc_same
         bcs @other
         lda svc_line+15
-        and #7
+        and #$FF
+        sec
+        sbc #'0'
         sta svc_speed
 @other: lda #svc_refuse
         jsr svc_same
@@ -2076,7 +2244,7 @@ svc_set:
         rts
 
 svc_name:       .byte "Appletini SP"
-svc_firmware:   .asciiz "demonstration"
+svc_firmware:   .asciiz "F1.4.1dev10"
 svc_resolution: .asciiz "video.resolution="
 svc_speed_key:  .asciiz "vtw.iigs.speed="
 svc_refuse:     .asciiz "boot.device=DISK2"
@@ -2093,6 +2261,8 @@ pad_count:  .res 2
 flood_active: .res 2
 glow_locked:  .res 2
 mouse_locked: .res 2
+motherboard: .res 2
+extended_speeds: .res 2
 online:     .res 2
 status_h:   .res 4
 cfglen:     .res 2

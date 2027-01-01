@@ -21,7 +21,10 @@ BORDER_COLORS = ["Black", "Deep red", "Dark blue", "Purple", "Dark green",
                  "Dark gray", "Medium blue", "Light blue", "Brown", "Orange",
                  "Light gray", "Pink", "Green", "Yellow", "Aqua", "White"]
 GS_SPEEDS = ["TURBO", "1 MHz", "2.8 MHz", "7 MHz", "14 MHz", "28 MHz",
-             "33 MHz", "44.4 MHz"]
+             "33 MHz", "44.4 MHz", "66.67 MHz", "2.6 MHz (Stock)"]
+# STATUS byte 98 and the saved preset use the same IDs. Menu order differs.
+GS_SPEED_ORDER = [1, 9, 2, 3, 4, 5, 6, 7, 8, 0]
+LEGACY_SPEED_ORDER = [i for i in GS_SPEED_ORDER if i < 8]
 
 
 def check(key, label):
@@ -88,13 +91,15 @@ PAGES = [
                lambda v: f"{v}%"),
         number("video.gamma", "Gamma", range(50, 251, 5),
                lambda v: f"{v // 100}.{v % 100:02d}"),
+        check("video.iigs.640_blend", "IIgs 640 RGB blending"),
     ]),
     ("Speed", [
         check("vtw.enabled", "Acceleration"),
         choice("vtw.iigs.speed", "Saved speed",
-               [(name, str(i)) for i, name in enumerate(GS_SPEEDS)]),
-        choice("vtw.iigs.local_ram", "Card RAM",
-               [("8 MB", "8"), ("14 MB", "14")]),
+               [(GS_SPEEDS[i], str(i)) for i in GS_SPEED_ORDER]),
+        choice("vtw.iigs.local_ram", "Fast RAM",
+               [("Appletini 8 MB", "8"), ("Appletini 14 MB", "14"),
+                ("Motherboard", "motherboard")]),
         check("vtw.iigs.video_mirror", "Mirror video on next boot"),
     ]),
     ("Slots", [
@@ -164,8 +169,8 @@ PAGES = [
 # Text for the Help window of the Control Panels desk accessory.
 HELP = (
     "Slot 7 must be Your Card. Speed changes live when accelerated. "
-    "Mirroring starts on the next accelerated boot. Set RAM and acceleration "
-    "in the boot menu. Click Keep within 15 seconds of a resolution change.")
+    "Set Fast RAM and acceleration in the boot menu. Motherboard RAM "
+    "always mirrors video. Click Keep within 15 seconds of a resolution change.")
 
 # Changing a slot or removing a disk can strand a running GS/OS driver.
 READ_ONLY = {

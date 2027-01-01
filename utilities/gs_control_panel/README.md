@@ -1,9 +1,12 @@
 # Appletini control panel for GS/OS
 
-Use the Appletini control panel (CDev) on an Apple IIgs with System 6 and
+Use the Appletini control panel v1.0d6 (CDev) on an Apple IIgs with System 6 and
 an Appletini ONE+ running the [v2 settings service](PROTOCOL.md). The first
 test firmware with this service is F1.4.0dev74. Older firmware shows an
 update prompt and leaves the controls dim.
+
+**F1.4.0 works with this panel.** It has the original eight speed
+presets and two Appletini RAM sizes. The 640 blending control stays dim.
 
 ## Install
 
@@ -15,25 +18,37 @@ update prompt and leaves the controls dim.
 
 ## Use
 
-Choose a page at the top. The panel reads 63 settings across 12 pages.
+![Speed page in GSSquared with Stock timing and motherboard RAM](Speed.png)
+
+Choose a page at the top. The panel reads up to 64 settings across 12 pages.
 Each edit goes to the card on its own. Check the message at the bottom
 for the result, especially if the SD card is busy.
 
 - **Speed** shows the saved preset and the running preset separately.
-  Choose **TURBO** for uncapped speed. Existing Max profiles use TURBO.
+  Choose **TURBO** for uncapped speed. F1.4.1dev7 and later also offer
+  **2.6 MHz (Stock)** and **66.67 MHz**. Stock uses IIgs timing with
+  acceleration enabled. Speeds shown here are nominal presets.
   Speed changes take effect at once when accelerated. A keyboard shortcut
   can override the saved speed. The panel checks for overrides every few
   seconds while you are on this page.
-- **Mirror video on next boot** sets the next accelerated boot. If you are
-  running at stock speed, the card stores both choices for the next time
-  you use acceleration. Change RAM size or acceleration on/off in the
-  Appletini boot menu. Both controls are read-only here.
+- **Fast RAM** shows **Appletini 8 MB**, **Appletini 14 MB** or
+  **Motherboard**. Change Fast RAM and acceleration in the Appletini
+  boot menu. Both controls are read-only here.
+- **Mirror video on next boot** applies at the next accelerated boot.
+  With motherboard RAM, the IIgs always receives video writes. The panel
+  checks and dims the box and keeps your saved choice for Appletini RAM.
+  If acceleration is off, the card stores your speed and mirror choices for
+  the next time you use it.
 - **Display** adjusts resolution, picture size, scan lines, pixel mask,
   blur, glow and ghosting. Choose a **Blur** strength to enable **Glow**.
-  Turning Blur off keeps your saved Glow strength. Click **Keep** within 15 seconds of a resolution
-  change. Wait or close the panel to restore the previous mode.
+  Turning Blur off keeps your saved Glow strength. Click **Keep** within
+  15 seconds of a resolution change. Wait or close the panel to restore
+  the previous mode.
   The IIgs uses its own RGB palettes. The panel omits the legacy decoder,
-  monochrome and Video-7 choices. **Levels** adjusts picture tone.
+  monochrome and Video-7 choices.
+- **Levels** adjusts picture tone. **IIgs 640 RGB blending** smooths
+  dithered colors in 640-mode Super Hi-Res by giving even columns 60%
+  weight and odd columns 40%. The control stays dim on older firmware.
 - **Border** sets the default border color. Programs can choose their own
   color. To use the bezel or debug overlay, turn off **Show the border**
   or set **Around border** to **Bezel**. A border color fill hides both
@@ -66,11 +81,14 @@ python tools/check_build.py
 ```
 
 The first command writes the production disk `dist/AppletiniCP.po`.
-The demo build stays in `build`. The check reads the disk back, verifies
-the file type, forks, code and icon in both selection states, and checks
-that only the demo contains the test mailbox. Pass the path to the
-firmware's `ps_sources/frontend/config_menu.c` as an optional argument to
-compare keys and edit permissions. Use `--source-only` to skip disk checks.
+The demo build stays in `build`. The production build uses a fixed ProDOS
+timestamp so the check can compare the entire disk with the copy in this
+folder. It also verifies the file type, forks, code, speed menus and icon
+in both selection states. Only the demo contains the test mailbox.
+Pass the path to the firmware's `ps_sources/frontend/config_menu.c` to
+compare keys and edit permissions. The check accepts F1.4.0's 63 keys
+and the 64-key set with IIgs 640 RGB blending. Use `--source-only` to skip
+disk checks.
 
 Use `python build.py --install IMAGE` to write the panel directly into
 `System/CDevs` of a ProDOS or 2IMG disk. Use a copy for tests.
@@ -94,9 +112,12 @@ python tools/gs2_drive.py stop
 ```
 
 The demo runs the panel's bank 0 stub and FWEntry with a stand-in service.
-The mailbox drives controls by ID. The test checks multi-part reads,
-USB mouse availability, the Blur and Glow controls, border fill and overlay controls, read-only settings, refusals,
-resolution confirmation and rollback. It swaps the simulated slot 2 card
+The version on its opening screen comes from that service.
+The mailbox drives controls by ID. The test checks both speed menus,
+saved and running presets, motherboard mirroring, optional 640 blending,
+multi-part reads, USB mouse availability, Blur and Glow, border fill,
+overlay controls, read-only settings, refusals, resolution confirmation
+and rollback. It swaps the simulated slot 2 card
 to check which gamepad rows work with a mouse, 4Play and SNES MAX.
 It shortens the demo countdown for the rollback check. The ARM service
 tests cover the full timer. The emulator test does not click through pop-up

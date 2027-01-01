@@ -10,6 +10,7 @@ The build needs ca65 and ld65 (cc65). Set CC65_BIN to their folder if they
 are not on the path.
 """
 import argparse
+from datetime import datetime
 import os
 from pathlib import Path
 import re
@@ -30,13 +31,19 @@ DIST = ROOT / "dist"
 
 NAME = "Appletini"
 AUTHOR = "appletini.org"
-VERSION = "v1.0d5"
+REVISION = 6
+VERSION = f"v1.0d{REVISION}"
+# Keep the distribution disk's ProDOS wall time on every rebuild.
+# Direct installs into a System disk still use the installation time.
+DISK_TIME = datetime(2027, 1, 1, 11, 34).timestamp()
 
 # Control and resource numbers (src/cdev.s uses the same numbers).
 PAGE_ID = 1
 STATUS_ID = 2
 FIRST_ID = 100
 PAGE_LIST = 10
+LEGACY_SPEED_LIST = 40
+LEGACY_SPEED_MENU = 200
 HELP_ID = 0x1000
 
 # Layout, in pixels of the control panel window.
@@ -140,16 +147,26 @@ def generate(demo):
     words("page_count", counts)
     words("item_kind", [0 if item["kind"] == "check" else 1 for item in ITEMS])
     words("item_ro", [int(item["key"] in settings.READ_ONLY) for item in ITEMS])
-    words("item_count", [len(item["values"]) for item in ITEMS])
+    out += [f"LEGACY_SPEED_LIST = {LEGACY_SPEED_LIST}",
+            f"SPEED_COUNT = {len(settings.GS_SPEEDS)}"]
+    out += ["legacy_speed_values:", f"        .word {len(settings.LEGACY_SPEED_ORDER)}"]
+    out += [asciiz(str(i)) for i in settings.LEGACY_SPEED_ORDER]
     words("speed_text", [f"speed{i}" for i in range(len(settings.GS_SPEEDS))])
+    words("board_speed_text", [f"board_speed{i}" for i in range(len(settings.GS_SPEEDS))])
     for i, name in enumerate(settings.GS_SPEEDS):
-        out += [f"speed{i}:", asciiz("Running at " + name + ". RAM and enable are boot only.")]
+        for prefix, note in (("", "RAM and enable are boot only."),
+                             ("board_", "Video always goes to IIgs RAM.")):
+            message = f"Running at {name}. {note}"
+            assert len(message) <= 62
+            out += [f"{prefix}speed{i}:", asciiz(message)]
     for i, (name, _) in enumerate(settings.PAGES):
         out.append(f"PAGE_{name.upper().replace(' ', '_')} = {i}")
     indices = {item["key"]: i for i, item in enumerate(ITEMS)}
     for label, key in (("FIRST_PAD", "slot2.player1.device"),
                        ("BLUR_ITEM", "video.blur"), ("GLOW_ITEM", "video.glow"),
                        ("MOUSE_ITEM", "mouse.sensitivity"),
+                       ("MIRROR_ITEM", "vtw.iigs.video_mirror"),
+                       ("SPEED_ITEM", "vtw.iigs.speed"),
                        ("BEZEL_ITEM", "video.bezel.visible"), ("DEBUG_ITEM", "video.debug.overlay")):
         out.append(f"{label} = {indices[key]}")
     words("item_key", [f"key{i}" for i in range(len(ITEMS))])
@@ -286,7 +303,7 @@ def resources(code, demo):
         flags, (0, 0, HEIGHT, WIDTH), NAME, AUTHOR, VERSION))
     add(gsfmt.R_ICON, 1, icon())
     add(gsfmt.R_VERSION, 1, gsfmt.version(
-        1, 0, 0x20, 5, NAME, "Settings of the Appletini ONE+ card"))
+        1, 0, 0x20, REVISION, NAME, "Settings of the Appletini ONE+ card"))
 
     # The Control Panels desk accessory makes the controls of list 1.
     menu(PAGE_ID, " Page: ", [name for name, _ in settings.PAGES])
@@ -307,6 +324,7 @@ def resources(code, demo):
         if len(items) > 7:
             raise SystemExit(f"page {page + 1} has more than seven settings")
         idents = []
+        speed_id = None
         for row, item in enumerate(items):
             top = ROW_TOP + row * ROW_STEP
             rect = (top, LEFT, top + ROW_HEIGHT, RIGHT)
@@ -315,10 +333,21 @@ def resources(code, demo):
             else:
                 menu(ident, f" {item['label']}: ", item["texts"])
                 template = gsfmt.popup_template(ident, rect, TITLE_WIDTH, ident)
+                if item["key"] == "vtw.iigs.speed":
+                    # Both templates give the control the same ID. Only the
+                    # menu resource and its table of values differ.
+                    speed_id = ident
+                    menu(LEGACY_SPEED_MENU, f" {item['label']}: ",
+                         [settings.GS_SPEEDS[i] for i in settings.LEGACY_SPEED_ORDER])
+                    add(gsfmt.R_CONTROL_TEMPLATE, LEGACY_SPEED_MENU,
+                        gsfmt.popup_template(ident, rect, TITLE_WIDTH, LEGACY_SPEED_MENU))
             add(gsfmt.R_CONTROL_TEMPLATE, ident, template)
             idents.append(ident)
             ident += 1
         add(gsfmt.R_CONTROL_LIST, PAGE_LIST + page, gsfmt.control_list(idents))
+        if speed_id is not None:
+            idents[idents.index(speed_id)] = LEGACY_SPEED_MENU
+            add(gsfmt.R_CONTROL_LIST, LEGACY_SPEED_LIST, gsfmt.control_list(idents))
     return sorted(out, key=lambda r: (r[0], r[1]))
 
 
@@ -338,8 +367,8 @@ def main():
     if not args.demo:
         DIST.mkdir(exist_ok=True)
         disk = DIST / "AppletiniCP.po"
-        volume = Volume.create(disk, "APPLETINI.CP")
-        volume.write(NAME, b"", fork, file_type=0xC7)
+        volume = Volume.create(disk, "APPLETINI.CP", when=DISK_TIME)
+        volume.write(NAME, b"", fork, file_type=0xC7, when=DISK_TIME)
         volume.save()
         print("release disk:", disk)
     if args.install:

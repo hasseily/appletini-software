@@ -21,8 +21,9 @@ local path = "/A2.DESKTOP/APPLE.MENU/CONTROL.PANELS/APPLETINI"
 local function InstallCard(prior_id)
   local cpu = machine.devices[":maincpu"]
   local mem = cpu.spaces["program"]
-  local card = { reads = 0, selections = 0, preview = 0, saved = "1200x800",
-                 size = "1", speed = "4" }
+  local card = { reads = 0, selections = 0, edits = 0, preview = 0, saved = "1200x800",
+                 version = "F1.4.0", size = "1", speed = "4", cpu = "65C02", turbo = "OFF",
+                 ram = "8", gs_speed = "3", live = 6, mirror = "ON" }
   local id, state, offset = prior_id or 0, prior_id and 2 or 0, 0
   local candidate
 
@@ -50,8 +51,8 @@ video.border.enabled=ON
 ]] .. "video.size_multiplier=" .. card.size .. "\n" ..
       "video.resolution=" .. mode .. "\n" ..
       "video.border.color=0\nvideo.border.outside=BEZEL\nvideo.bezel.visible=ON\n" ..
-      "video.debug.overlay=OFF\nvideo.glow=OFF\nvtw.cpu=65C02\n" ..
-      "vtw.speed=" .. card.speed .. "\nvtw.enabled=ON\nvtw.turbo.enabled=OFF\n"
+      "video.debug.overlay=OFF\nvideo.glow=OFF\nvtw.cpu=" .. card.cpu .. "\n" ..
+      "vtw.speed=" .. card.speed .. "\nvtw.enabled=ON\nvtw.turbo.enabled=" .. card.turbo .. "\n"
   end
 
   local function Status()
@@ -59,9 +60,12 @@ video.border.enabled=ON
     local text = ready and not card.gs_only and Snapshot() or ""
     local speed, slots, valid = 0xFF, 0, 0
     if ready and card.gs then
-      text = "video.resolution=1200x800\nvtw.enabled=ON\nvtw.iigs.local_ram=8\n" ..
+      text = "video.resolution=1200x800\nvideo.blur=OFF\nvtw.enabled=ON\n" ..
+             "video.brightness=0\nvideo.black_level=0\nvideo.contrast=100\nvideo.gamma=100\n" ..
+             "vtw.iigs.local_ram=" .. card.ram .. "\n" ..
              "vtw.iigs.speed=" .. card.gs_speed .. "\nvtw.iigs.video_mirror=" .. card.mirror .. "\n"
-      speed, slots, valid = 6, 0xD6, 1
+      if card.blend then text = text .. "video.iigs.640_blend=" .. card.blend .. "\n" end
+      speed, slots, valid = card.live, 0xD6, 1
     end
     local part = text:sub(offset + 1, offset + 384)
     local preview = ready and card.preview or 0
@@ -81,7 +85,7 @@ video.border.enabled=ON
     local header = string.pack("<c4BBI2I2I2I2BBc16c64I2BBBxI2",
                                "ACFG", 2, result, 126,
                                #text, offset, #part, #message, state,
-                               card.gs_only and "F1.4.0dev78" or "F1.4.0dev79",
+                               card.gs_only and "F1.4.0dev78" or card.version,
                                message, id, speed, slots, valid, preview)
     if state == 1 then state = 2 end -- one busy reply per queued request
     return header .. string.rep("\0", 128 - #header) .. part
@@ -106,16 +110,25 @@ video.border.enabled=ON
       card.reads = card.reads + 1
     elseif op == 2 then -- SET
       assert(not candidate and len >= 7 and len <= 99)
+      card.edits = card.edits + 1
       local edit = ""
       for i = 6,len+1 do edit = edit .. string.char(mem:read_u8(buf+i)) end
       if edit == "video.size_multiplier=2" then
         card.size = "2"
-      elseif edit == "vtw.speed=5" then
-        card.speed = "5"
-      elseif card.gs and edit == "vtw.iigs.speed=4" then
-        card.gs_speed = "4"
-      elseif card.gs and edit == "vtw.iigs.video_mirror=OFF" then
-        card.mirror = "OFF"
+      elseif not card.gs and edit:match("^vtw%.speed=[0-8]$") then
+        card.speed = edit:sub(-1)
+        assert(card.speed ~= "7" or card.turbo == "ON", "TURBO without opt-in")
+        assert(card.speed ~= "8" or card.cpu == "65816", "66.67 MHz on a 65C02")
+      elseif card.gs and edit:match("^vtw%.iigs%.speed=%d$") then
+        card.gs_speed = edit:sub(-1)
+        card.live = tonumber(card.gs_speed)
+      elseif card.gs and edit:match("^vtw%.iigs%.video_mirror=") then
+        assert(card.ram ~= "motherboard", "mirror edit with motherboard RAM")
+        card.mirror = edit:match("=(.+)$")
+        assert(card.mirror == "OFF" or card.mirror == "ON")
+      elseif card.gs and card.blend and edit:match("^video%.iigs%.640_blend=") then
+        card.blend = edit:match("=(.+)$")
+        assert(card.blend == "OFF" or card.blend == "ON")
       else
         candidate = assert(edit:match("^video%.resolution=(%d+x%d+)$"), edit)
         card.preview = id
@@ -176,6 +189,19 @@ video.border.enabled=ON
       return signature[addr]
   end)
   return card
+end
+
+local function Press(key, count)
+  for _ = 1, count or 1 do
+    if type(key) == "string" then apple2.Type(key) else key() end
+    a2dtest.WaitForSystemTask()
+  end
+end
+
+local function ClosePanel(card)
+  Press(apple2.EscapeKey)
+  card.tap:remove()
+  a2dtest.ExpectNotHanging()
 end
 
 test.Step(
@@ -296,7 +322,7 @@ test.Step(
   function()
     local card = InstallCard()
     -- Supply a IIgs snapshot to the same simulated SmartPort controller.
-    card.gs, card.gs_speed, card.mirror = true, "3", "ON"
+    card.gs = true
     desktop.InvokePath(path)
     apple2.TabKey()
     a2dtest.WaitForSystemTask()
@@ -304,15 +330,14 @@ test.Step(
     local text = a2dtest.OCRFrontWindowContent()
     test.ExpectMatch(text, "33 MHz", "running speed")
     test.ExpectMatch(text, "Your Card slots", "slot mask")
-    for i = 1,3 do
-      apple2.TabKey()
-      a2dtest.WaitForSystemTask()
-    end
+    Press(apple2.TabKey, 2)
+    test.ExpectNotMatch(a2dtest.OCRFrontWindowContent(), "640 Blend", "old firmware has no blend key")
+    Press(apple2.TabKey)
     test.Snap("Appletini IIgs speed settings")
     text = a2dtest.OCRFrontWindowContent()
     test.ExpectMatch(text, "7 MHz", "saved speed")
     test.ExpectMatch(text, "8 MB", "local RAM")
-    for i = 1,2 do -- Acceleration and Card RAM must stay read-only
+    for i = 1,2 do -- Acceleration and Fast RAM must stay read-only
       apple2.Type("+")
       a2dtest.WaitForSystemTask()
       apple2.DownArrowKey()
@@ -321,15 +346,124 @@ test.Step(
     apple2.Type("+")
     a2dtest.WaitForSystemTask()
     test.ExpectEquals(card.gs_speed, "4", "set the IIgs speed")
+    Press("-", 3)
+    test.ExpectEquals(card.gs_speed, "1", "F1.4.0 steps directly from 2.8 to 1 MHz")
+    Press("-", 2)
+    test.ExpectEquals(card.gs_speed, "7", "F1.4.0 steps from TURBO to 44.4 MHz")
     apple2.DownArrowKey()
     a2dtest.WaitForSystemTask()
     apple2.Type("-")
     a2dtest.WaitForSystemTask()
     test.ExpectEquals(card.mirror, "OFF", "disable video mirroring")
-    apple2.EscapeKey()
-    a2dtest.WaitForSystemTask()
-    card.tap:remove()
-    a2dtest.ExpectNotHanging()
+    ClosePanel(card)
+end)
+
+test.Step(
+  "Appletini IIgs dev7 keeps preset numbers separate from menu order",
+  function()
+    local card = InstallCard()
+    card.gs, card.version, card.live, card.gs_speed = true, "F1.4.1dev7", 8, "9"
+    desktop.InvokePath(path)
+    Press(apple2.TabKey)
+    test.ExpectMatch(a2dtest.OCRFrontWindowContent(), "66%.67 MHz", "live preset 8")
+    card.live = 9
+    Press("R")
+    test.ExpectMatch(a2dtest.OCRFrontWindowContent(), "2%.6 MHz %(Stock%)", "live preset 9")
+    Press(apple2.TabKey, 2)
+    test.ExpectNotMatch(a2dtest.OCRFrontWindowContent(), "640 Blend", "blend requires its own key")
+    Press(apple2.TabKey)
+    test.Snap("Appletini IIgs stock preset")
+    test.ExpectMatch(a2dtest.OCRFrontWindowContent(), "2%.6 MHz %(Stock%)", "saved preset 9")
+    Press(apple2.DownArrowKey, 2)
+    Press("+")
+    test.ExpectEquals(card.gs_speed, "2", "Stock to 2.8 MHz")
+    Press("-", 2)
+    test.ExpectEquals(card.gs_speed, "1", "2.8 MHz through Stock to 1 MHz")
+    Press("-")
+    test.ExpectEquals(card.gs_speed, "0", "wrap to TURBO")
+    Press("-")
+    test.ExpectEquals(card.gs_speed, "8", "TURBO to 66.67 MHz")
+    test.ExpectMatch(a2dtest.OCRFrontWindowContent(), "66%.67 MHz", "saved preset 8")
+    Press("-")
+    test.ExpectEquals(card.gs_speed, "7", "66.67 to 44.4 MHz")
+    ClosePanel(card)
+end)
+
+test.Step(
+  "Appletini IIgs dev10 blends 640 graphics and forces mirroring with motherboard RAM",
+  function()
+    local card = InstallCard()
+    card.gs, card.version, card.blend = true, "F1.4.1dev10", "OFF"
+    card.ram, card.mirror = "motherboard", "OFF"
+    desktop.InvokePath(path)
+    Press(apple2.TabKey, 3)
+    test.ExpectMatch(a2dtest.OCRFrontWindowContent(), "640 Blend", "blend on Levels")
+    Press(apple2.DownArrowKey, 4)
+    Press("+")
+    test.ExpectEquals(card.blend, "ON", "enable blending while Blur is off")
+    test.Snap("Appletini IIgs 640 blending")
+    Press("-")
+    test.ExpectEquals(card.blend, "OFF", "disable blending")
+    card.blend = nil
+    Press("R")
+    test.ExpectNotMatch(a2dtest.OCRFrontWindowContent(), "640 Blend", "refresh removes an absent key")
+    card.blend = "OFF"
+    Press(apple2.TabKey)
+    test.Snap("Appletini IIgs motherboard RAM")
+    local text = a2dtest.OCRFrontWindowContent()
+    test.ExpectMatch(text, "Motherboard", "read-only Fast RAM setting")
+    test.ExpectMatch(text, "Mirror next boot%s+On", "effective mirroring despite saved Off")
+    Press(apple2.DownArrowKey)
+    local edits = card.edits
+    Press("+")
+    Press(apple2.DownArrowKey, 2)
+    Press("-")
+    test.ExpectEquals(card.edits, edits, "no RAM or mirror edit with motherboard RAM")
+    card.ram = "14"
+    Press("R")
+    test.ExpectMatch(a2dtest.OCRFrontWindowContent(), "14 MB", "back to Appletini RAM")
+    test.ExpectEquals(card.mirror, "OFF", "saved mirror preference survives RAM changes")
+    Press("+")
+    test.ExpectEquals(card.mirror, "ON", "mirror editable again")
+    ClosePanel(card)
+end)
+
+test.Step(
+  "Appletini //e speed choices follow firmware, processor and TURBO opt-in",
+  function()
+    local card = InstallCard()
+    card.cpu, card.speed = "65816", "6"
+    desktop.InvokePath(path)
+    Press(apple2.TabKey, 3)
+    test.ExpectNotMatch(a2dtest.OCRFrontWindowContent(), "640 Blend", "no IIgs controls on //e")
+    Press(apple2.TabKey)
+    Press(apple2.DownArrowKey, 2)
+    Press("+")
+    test.ExpectEquals(card.speed, "0", "F1.4.0 wraps at 44.4 MHz")
+    card.version, card.speed = "F1.4.1dev10", "6"
+    Press("R")
+    Press("+")
+    test.ExpectEquals(card.speed, "8", "66.67 MHz without TURBO opt-in")
+    test.ExpectMatch(a2dtest.OCRFrontWindowContent(), "66%.67 MHz", "65816 preset 8")
+    Press("+")
+    test.ExpectEquals(card.speed, "0", "skip disabled TURBO")
+    card.speed = "CUSTOM"
+    Press("R")
+    test.ExpectMatch(a2dtest.OCRFrontWindowContent(), "Custom", "custom divider")
+    Press("-")
+    test.ExpectEquals(card.speed, "8", "step back from a custom divider")
+    Press("+")
+    card.turbo = "ON"
+    Press("R")
+    Press("-")
+    test.ExpectEquals(card.speed, "7", "wrap to TURBO with opt-in")
+    Press("-")
+    test.ExpectEquals(card.speed, "8", "TURBO to 66.67 MHz")
+    card.cpu, card.speed = "65C02", "6"
+    Press("R")
+    Press("+")
+    test.ExpectEquals(card.speed, "7", "65C02 steps directly from 33 MHz to TURBO")
+    ClosePanel(card)
 end)
 
 print("PASS Appletini")

@@ -86,16 +86,20 @@ up to 384 bytes of text. Ignore reserved bytes. Check that X + 256 * Y equals
 The snapshot contains LF-terminated `key=value` lines. Treat absent keys
 as unavailable. The ARM allowlist excludes disk paths, network addresses,
 bindings, SuperSprite and other settings that could interrupt the service.
-It exposes 63 keys. The 12 read-only keys cover accelerator enable, RAM
-size, slot assignments and processors, the SmartPort RAM disk and network
-configuration. The service checks player availability, Disk II boot eligibility
-and USB streaming conflicts before applying an edit.
+It exposes up to 64 keys. F1.4.0 exposes up to 63. The 12 read-only keys
+cover accelerator enable, Fast RAM, slot assignments and processors,
+the SmartPort RAM disk and network configuration. The service checks
+player availability, Disk II boot eligibility and USB streaming conflicts
+before applying an edit.
 
 The IIgs panel omits the legacy output, monitor decoder, mono tint, Video-7,
 DHGR mix and dot bleed settings. The display uses the IIgs video path.
 A border color fill locks the bezel and debug overlay only when the border
 is enabled. Turn the border off or select the bezel background to edit them.
 
+- `video.iigs.640_blend` accepts ON or OFF (default). In native 640-mode
+  Super Hi-Res the blend gives even and odd columns 60/40 weight.
+  Older firmware omits this key.
 - `video.glow` keeps its saved strength when `video.blur` is OFF. The IIgs
   disables the effect and locks Glow edits until Blur is on again.
 - `mouse.sensitivity` sets the speed of the Appletini USB MouseCard.
@@ -104,10 +108,19 @@ is enabled. Turn the border off or select the bezel background to edit them.
   its own ADB mouse independently.
 - `vtw.iigs.speed` selects a saved preset. The live preset at offset 98
   can differ after a keyboard override. Indices 0 through 7 mean TURBO, 1,
-  2.8, 7, 14, 28, 33 and 44.4 MHz. The register reports a selected speed,
-  not measured throughput. Speed takes effect immediately if accelerated.
-- `vtw.iigs.video_mirror` accepts ON or OFF. The FPGA samples the video
-  setting at the next accelerator takeover. Changing it preserves the
+  2.8, 7, 14, 28, 33 and 44.4 MHz. F1.4.1dev7 added index 8 for 66.67 MHz
+  and index 9 for 2.6 MHz (Stock). The speed menu puts Stock between
+  1 and 2.8 MHz and TURBO last. The panel uses the numeric firmware
+  version at byte 16 to choose the menu. Older or unrecognized versions
+  get the eight original presets. Both menus use protocol 2 and can share
+  configuration format 126. Speed takes effect immediately if accelerated.
+  Byte 98 reports the selected preset. It does not measure throughput.
+- `vtw.iigs.local_ram` reports `8`, `14` or `motherboard`. Change Fast RAM
+  in the Appletini boot menu.
+- `vtw.iigs.video_mirror` accepts ON or OFF with Appletini RAM. With
+  motherboard RAM, the service reports the saved preference and rejects
+  edits. The IIgs always receives video writes in this mode. The FPGA
+  samples the setting at the next accelerator takeover. Changing it preserves the
   running divider. If acceleration is off, both edits apply next time.
 - `video.resolution` starts a trial. The SET snapshot shows the candidate.
   The saved mode stays intact until KEEP. Use the original preview ID in

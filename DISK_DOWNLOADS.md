@@ -34,20 +34,30 @@ for test commands.
 
 [AppletiniA2D.po](utilities/a2d_control_panel/AppletiniA2D.po) matches
 the rebuilt 140 KiB ProDOS disk. The checks cover the volume bitmap,
-accessory type `$F1/$0642`, both memory segments and all 72 settings
-keys and edit permissions across hosts. The [MAME tests](utilities/a2d_control_panel/tests/README.md)
-install the accessory on a copy of stock DeskTop 1.6 build `26439e44`.
-All four cases passed on an enhanced //e with a simulated SmartPort
-service, including IIgs replies, keyboard and mouse edits, refresh
-and resolution rollback. Physical card tests are pending.
+accessory type `$F1/$0642`, both memory segments and the permissions for
+72 distinct settings across hosts on F1.4.0, or 73 with IIgs 640 Blend.
+The [6502 tests](utilities/a2d_control_panel/tests/check_presets.py)
+exercise the speed choices in both directions. In a separate check, the
+firmware's host test backend accepted all 76 speed edits on F1.4.0 and
+84 each on F1.4.1dev7 and F1.4.1dev10.
+
+The [MAME tests](utilities/a2d_control_panel/tests/README.md) install the
+accessory on a copy of stock DeskTop 1.6 build `26439e44`. All seven cases
+passed on an enhanced //e with a simulated SmartPort service, including
+IIgs replies. They cover keyboard and mouse edits, refresh, resolution
+rollback, saved and running speeds, motherboard RAM and 640 Blend.
 See the [installation instructions](utilities/a2d_control_panel/README.md).
 
-## Appletini GS/OS control panel v1.0d5
+## Appletini GS/OS control panel v1.0d6
 
 [AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) matches the
 production disk in the control panel's local dist folder. The disk checks
-cover the ProDOS file, both forks, the icon and the settings table.
-The demo passed 62 checks in GSSquared with a simulated settings service.
+cover the ProDOS file, both forks, the icon and the two speed menus.
+The firmware comparison covers 63 keys on F1.4.0 and 64 on F1.4.1dev10.
+The demo passed all 101 checks in GSSquared on System 6.0.4 with a
+simulated settings service. The production panel also opened and showed
+the firmware update prompt with the service unavailable. Both panels
+still need physical card tests.
 See the [installation instructions](utilities/gs_control_panel/README.md).
 
 ## Built on 2026-10-22

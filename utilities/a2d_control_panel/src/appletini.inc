@@ -32,13 +32,14 @@
         PANEL_ROW black, "Black level", "video.black_level", black_levels
         PANEL_ROW contrast, "Contrast (%)", "video.contrast", contrast_levels
         PANEL_ROW gamma, "Gamma (x100)", "video.gamma", gamma_levels
+        PANEL_ROW gs_blend, "640 Blend", "video.iigs.640_blend", toggle
 
         PANEL_PAGE "Speed"
         PANEL_ROW enabled, "Acceleration", "vtw.enabled", toggle, locked
         PANEL_ROW cpu, "Processor", "vtw.cpu", cpus, locked
         PANEL_ROW speed, "Saved speed", "vtw.speed", presets
         PANEL_ROW turbo, "Allow turbo", "vtw.turbo.enabled", toggle, locked
-        PANEL_ROW gs_ram, "Card RAM", "vtw.iigs.local_ram", ram_sizes, locked
+        PANEL_ROW gs_ram, "Fast RAM", "vtw.iigs.local_ram", ram_sizes, locked
         PANEL_ROW gs_speed, "Saved speed", "vtw.iigs.speed", gs_presets
         PANEL_ROW mirror, "Mirror next boot", "vtw.iigs.video_mirror", toggle
 
@@ -169,6 +170,7 @@ backgrounds:
 cpus:   VALUE "65C02"
         VALUE "65816"
         .byte   0
+;;; Speed indices match the protocol IDs. Main steps in menu order.
 presets:
         VALUE "0", "1 MHz"
         VALUE "1", "2.6 MHz"
@@ -178,6 +180,7 @@ presets:
         VALUE "5", "26 MHz"
         VALUE "6", "33 MHz"
         VALUE "7", "TURBO"
+        VALUE "8", "66.67 MHz"
         VALUE "CUSTOM", "Custom"
         .byte   0
 gs_presets:
@@ -189,10 +192,13 @@ gs_presets:
         VALUE "5", "28 MHz"
         VALUE "6", "33 MHz"
         VALUE "7", "44.4 MHz"
+        VALUE "8", "66.67 MHz"
+        VALUE "9", "2.6 MHz (Stock)"
         .byte   0
 ram_sizes:
         VALUE "8", "8 MB"
         VALUE "14", "14 MB"
+        VALUE "motherboard", "Motherboard"
         .byte   0
 slot2_cards:
         VALUE "OFF", "Empty"

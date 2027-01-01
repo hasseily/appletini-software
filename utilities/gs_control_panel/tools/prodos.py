@@ -42,7 +42,7 @@ class Volume:
         self.total_blocks = _word(root, 4 + 0x25)
 
     @classmethod
-    def create(cls, path, name, blocks=1600):
+    def create(cls, path, name, blocks=1600, when=None):
         """Make an empty volume without boot code."""
         image = bytearray(blocks * BLOCK)
         for i in range(2, 6):
@@ -51,7 +51,7 @@ class Volume:
         head = bytearray(ENTRY)
         head[0] = 0xF0 | len(name)
         head[1:1 + len(name)] = name.upper().encode("ascii")
-        head[0x18:0x1C] = _stamp()
+        head[0x18:0x1C] = _stamp(when)
         head[0x1E] = 0xC3
         head[0x1F], head[0x20] = ENTRY, PER_BLOCK
         head[0x23:0x25] = (6).to_bytes(2, "little")

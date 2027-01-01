@@ -18,6 +18,10 @@ the **Appletini** desk accessory. The disk contains no operating system.
   F1.4.0dev74. On a IIgs, select **Your Card** for slot 7 and restart
   if you changed it.
 
+**F1.4.0 works with this disk.** It keeps its original speed choices
+and display controls. Later firmware can add speeds, motherboard RAM
+and a 640-mode video setting. You can use the same disk with both.
+
 For GS/OS System 6, use the [GS/OS control panel](../gs_control_panel/README.md)
 and its separate disk, **AppletiniCP.po**. The two files share a name
 but use different formats.
@@ -62,8 +66,8 @@ switching modes when you pressed Return, try again once the picture appears.
 | Video | Choose the decoder in color mode. Choose tint and dot bleed in monochrome. The PAL decoders need 50 Hz video. This page also covers DHGR mix and Video-7. |
 | IIgs | Replaces Video on a IIgs. Shows the running speed preset and slots set to Your Card. Refresh after a speed override. |
 | Border | Turn off the border or choose the bezel surround to edit the bezel and debug overlay. |
-| Levels | Brightness, black level, contrast and gamma. A gamma value of 100 means 1.00. |
-| Speed | Saved preset for the selected processor. Enable Turbo in the card menu first on a //e. IIgs video mirroring takes effect at the next accelerated boot. |
+| Levels | Brightness, black level, contrast and gamma. A gamma value of 100 means 1.00. On a IIgs, 640 Blend appears when the card offers it. |
+| Speed | Saved preset for the selected processor. On a IIgs, check Fast RAM and choose whether to mirror video at the next accelerated boot. |
 | Slots | Current assignments. Change them in the card menu. |
 | Devices | Clock, RAM disk status, USB video, Disk II activity and sound. USB mouse speed needs an active slot 2 MouseCard. |
 | Sound | Phasor volume, bass, middle, treble, sound chip and Mockingboard mode. |
@@ -71,6 +75,27 @@ switching modes when you pressed Return, try again once the picture appears.
 | Pan 1-2 and Pan 3-4 | Left/right placement for each of the 12 Phasor voices. |
 | Gamepads | Assign USB devices to four players with 4Play or two with SNES MAX. |
 | Startup | Boot menu delay, startup device and network status. |
+
+### Speed and IIgs video
+
+![IIgs Speed page with the 2.6 MHz Stock preset selected](Speed.png)
+
+- **Saved speed** changes the preset on the card. On a IIgs, **Running
+  speed** on the IIgs page also reflects temporary keyboard overrides.
+  Press **R** to check it. Speeds shown here are nominal presets.
+- **F1.4.1dev7 and later** add **66.67 MHz** before TURBO on a 65816.
+  On the IIgs, **2.6 MHz (Stock)** sits between 1 and 2.8 MHz. It uses
+  stock RAM refresh timing with acceleration enabled. On a //e
+  or standalone ONE//e, enable TURBO in the card menu first if you
+  want to select it. The 65C02 presets stay the same.
+- **Fast RAM** shows the boot menu selection. Choose 8 MB or 14 MB of
+  Appletini RAM, or Motherboard where available, in the card's
+  **Acceleration** menu. With Motherboard, the IIgs always receives video
+  writes. **Mirror next boot** shows On without buttons. The card keeps
+  your previous choice for the next time you use Appletini RAM.
+- Turn on **640 Blend** to smooth dithered colors in native IIgs 640-mode
+  Super Hi-Res. Leave it off for sharper text. It works independently of
+  Blur and leaves 320-mode lines, SHR4 and legacy video unchanged.
 
 ### Troubleshooting
 
@@ -92,10 +117,16 @@ python tools/check_build.py
 
 The build needs no DeskTop source tree. It writes `build/Appletini.da`
 and `dist/AppletiniA2D.po`. The check reads the ProDOS file, verifies
-the volume bitmap, segment sizes and settings, then compares the disk
+the volume bitmap, segment sizes and wire values, then compares the disk
 with the copy in this folder. Pass the path to the firmware's
-`ps_sources/frontend/config_menu.c` as an optional argument to compare
-all 72 keys and their edit permissions.
+`ps_sources/frontend/config_menu.c` as an optional argument to compare the
+keys and their edit permissions. F1.4.0 exposes 72 distinct keys across
+hosts. IIgs 640 Blend brings the total to 73.
+
+With the Python package `py65` installed, run `python tests/check_presets.py`
+after building. It runs the accessory from the new disk with simulated
+DeskTop calls and SmartPort replies. It checks both directions through the
+speed menus, TURBO permissions, running speed, mirroring and 640 Blend.
 
 See [MAME tests](tests/README.md) for the optional installation and UI
 checks. MAME runs an enhanced //e with a simulated settings service.

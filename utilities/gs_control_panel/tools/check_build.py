@@ -12,7 +12,9 @@ from tools import gsfmt
 
 
 def check_disk():
-    data, fork, entry = build.Volume(ROOT / "dist/AppletiniCP.po").read(build.NAME)
+    disk = ROOT / "dist/AppletiniCP.po"
+    assert disk.read_bytes() == (ROOT / disk.name).read_bytes(), "Rebuilt disk differs from distribution"
+    data, fork, entry = build.Volume(disk).read(build.NAME)
     assert entry[0x10] == 0xC7 and not data and fork == (ROOT / "build/Appletini.rsrc").read_bytes()
     resources = {(t, n): blob for t, n, _, blob in gsfmt.read_resources(fork)}
     code = resources[gsfmt.R_CDEV_CODE, 1]
@@ -20,14 +22,28 @@ def check_disk():
     demo = (ROOT / "build/Appletini.demo.rsrc").read_bytes()
     assert b"ATNIMBOX" in demo
     assert build.VERSION.encode() in resources[gsfmt.R_CDEV_FLAGS, 1]
+    assert resources[gsfmt.R_VERSION, 1][:4] == bytes((build.REVISION, 0x20, 0, 1))
 
-    # Check the saved-speed popup and the separate live-speed message on disk.
+    # Check the two pop-ups, their shared control ID and the separate live
+    # labels. A split between displayed order and wire IDs must survive linking.
     speed = next(i for i, item in enumerate(build.ITEMS) if item["key"] == "vtw.iigs.speed")
-    assert build.ITEMS[speed]["values"][0] == "0"
-    first = resources[gsfmt.R_MENU_ITEM, (build.FIRST_ID + speed) * 256 + 1]
-    title = int.from_bytes(first[-4:], "little")
-    assert resources[gsfmt.R_PSTRING, title] == gsfmt.pstring("TURBO")
-    assert b"Running at TURBO." in code
+    speed_id = build.FIRST_ID + speed
+    speed_page = list(dict(build.settings.PAGES)).index("Speed")
+    for page, menu, order in (
+            (build.PAGE_LIST + speed_page, speed_id, build.settings.GS_SPEED_ORDER),
+            (build.LEGACY_SPEED_LIST, build.LEGACY_SPEED_MENU, build.settings.LEGACY_SPEED_ORDER)):
+        assert struct.pack("<I", menu) in resources[gsfmt.R_CONTROL_LIST, page]
+        template = resources[gsfmt.R_CONTROL_TEMPLATE, menu]
+        assert struct.unpack_from("<I", template, 2)[0] == speed_id
+        assert struct.unpack_from("<I", template, len(template) - 6)[0] == menu
+        assert resources[gsfmt.R_MENU, menu][10:] == gsfmt.control_list(
+            [menu * 256 + i for i in range(1, len(order) + 1)])
+        for i, preset in enumerate(order, 1):
+            item = resources[gsfmt.R_MENU_ITEM, menu * 256 + i]
+            title = int.from_bytes(item[-4:], "little")
+            name = build.settings.GS_SPEEDS[preset]
+            assert resources[gsfmt.R_PSTRING, title] == gsfmt.pstring(name)
+            assert f"Running at {name}.".encode() in code
 
     icon = resources[gsfmt.R_ICON, 1]
     assert icon == build.icon()
@@ -72,6 +88,16 @@ def main():
     assert len(keys) == len(build.ITEMS) and locked <= keys
     assert {"vtw.enabled", "vtw.iigs.local_ram"} <= locked
     assert {"vtw.iigs.speed", "vtw.iigs.video_mirror"} <= keys - locked
+    by_key = {item["key"]: item for item in build.ITEMS}
+    assert build.settings.GS_SPEEDS == [
+        "TURBO", "1 MHz", "2.8 MHz", "7 MHz", "14 MHz", "28 MHz", "33 MHz",
+        "44.4 MHz", "66.67 MHz", "2.6 MHz (Stock)"]
+    assert by_key["vtw.iigs.speed"]["values"] == list("1923456780")
+    assert build.settings.LEGACY_SPEED_ORDER == [1, 2, 3, 4, 5, 6, 7, 0]
+    assert by_key["vtw.iigs.local_ram"]["values"] == ["8", "14", "motherboard"]
+    assert by_key["video.iigs.640_blend"] in pages["Levels"]
+    assert by_key["video.iigs.640_blend"]["values"] == ["OFF", "ON"]
+    assert "video.iigs.640_blend" not in locked
     assert [line.split("=", 1)[0] for line in build.demo_text()] == [
         item["key"] for item in build.ITEMS if item["key"] not in build.DEMO_MISSING]
     assert build.demo_text()[0].startswith("video.resolution=")
@@ -82,9 +108,10 @@ def main():
     if args.menu:
         source = args.menu.read_text()
         entries = dict(re.findall(r'\{\s*"([^"]+)",\s*(REMOTE_[A-Z_]+),', source))
-        assert keys == entries.keys(), keys ^ entries.keys()
+        # F1.4.0 and early F1.4.1 builds omit the IIgs blend key.
+        assert entries.keys() in (keys, keys - {"video.iigs.640_blend"}), keys ^ entries.keys()
         assert locked == {k for k, act in entries.items() if act == "REMOTE_LOCKED"}
-        print("PASS ARM key and access tables match")
+        print(f"PASS {len(entries)} ARM keys and access permissions")
     print(f"PASS {len(pages)} pages, {len(keys)} keys, {len(locked)} read-only")
 
 

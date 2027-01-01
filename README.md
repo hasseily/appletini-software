@@ -9,7 +9,10 @@ multiplier uses a stock 60 Hz IIgs in Fast mode as its reference.
 
 The [Apple II DeskTop control panel](utilities/a2d_control_panel/README.md)
 for ONE and ONE+ and the [GS/OS panel](utilities/gs_control_panel/README.md)
-for the IIgs ship on separate disks.
+for the IIgs ship on separate disks. Both work with firmware F1.4.0.
+From F1.4.1dev7, both offer 66.67 MHz on the 65816 and 2.6 MHz (Stock)
+on the IIgs. When the card supports them, the IIgs controls also show
+motherboard RAM and let you blend colors in 640-mode Super Hi-Res.
 
 ## Development emulator
 
@@ -162,8 +165,8 @@ choose **Apple menu → Control Panels → Appletini**. The
 
 ## GS/OS control panel
 
-On an Apple IIgs running System 6 with an Appletini ONE+, use firmware
-with settings service v2 (F1.4.0dev74 or later). Set slot 7 to **Your Card**
+Panel v1.0d6 requires System 6 on an Apple IIgs with an Appletini ONE+
+and settings service v2 (F1.4.0dev74 or later). Set slot 7 to **Your Card**
 and restart if you changed it. In Finder, copy **Appletini** from
 [AppletiniCP.po](utilities/gs_control_panel/AppletiniCP.po) to
 `System/CDevs` on your startup disk to preserve its resource fork.

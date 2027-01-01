@@ -39,17 +39,26 @@ this repository. It checks the panel's bytes and file type (`$F1/$0642`)
 before and after installation. Each run keeps its test disk, configuration
 and screenshots under `build/mame-*`.
 
-Look for `PASS Appletini` and exit status 0. The four cases cover
+Look for `PASS Appletini` and exit status 0. The seven cases cover
 
 - No card in slot 7.
 - A different controller, firmware that requires a IIgs and a short second reply.
 - Reads across a 384-byte boundary, edits, refresh, resolution rollback,
   retry after an early Keep, expiry and a speed change via MouseKeys.
-- IIgs running and saved speeds, read-only RAM and acceleration,
-  a saved speed change and video mirroring.
+- IIgs running and saved speeds, read-only RAM and acceleration, speed
+  changes and video mirroring on F1.4.0.
+- The F1.4.1dev7 IIgs speed order, including 2.6 MHz (Stock), 66.67 MHz
+  and TURBO. Refresh reads a keyboard override separately from the saved speed.
+- The optional **Levels → 640 Blend** switch on F1.4.1dev10 with Blur off.
+  Motherboard RAM forces mirroring on. The test checks that neither the
+  RAM nor the mirror row sends an edit in this mode and that switching back
+  to 14 MB restores the saved mirror preference.
+- The //e speed choices with a 65816 or 65C02, including a custom divider,
+  the 66.67 MHz preset and the TURBO opt-in.
 
-MAME boots an enhanced //e from a CFFA in slot 5. The test uses DeskTop's
+MAME boots an enhanced //e from a CFFA in slot 5. Slot 4 stays empty so
+the test needs no Mockingboard speech ROM. The test uses DeskTop's
 keyboard and MouseKeys through its Lua test libraries. A slot 7 stand-in
 answers SmartPort calls at `$C70D`, including both //e and IIgs replies.
-The IIgs case runs on the same //e. Check the physical card separately for
+The IIgs cases run on the same //e. Check the physical card separately for
 real display timing and settings that survive a restart.
