@@ -176,6 +176,10 @@ all 12 pages and explains which settings apply at the next boot.
 
 ## Music
 
+- [Iron Wire](music/iron_wire/README.md) is an original rock duet for four AYs
+  and two SSI-263s. The [boot disk](music/iron_wire/Iron-Wire.hdv) offers a
+  choice of 1 MHz or 33 MHz / TURBO. The fast mix adds double-tracked guitar,
+  digital drums and ring modulation driven by the vocal pitches.
 - [DOOM music](music/doom/README.md): thirteen songs on the Phasor's AY chips.
 - [Mockingboard demos](music/mockingboard/README.md): the 1982 sound and
   speech demonstrations on native ProDOS for a 64 KB II+ or Apple //e,
